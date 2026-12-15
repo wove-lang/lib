@@ -9,6 +9,7 @@
 		(@doc "On failure, write the message to stderr and exit the current test.")
 		(body
 			(if condition.not?
+				(@doc "Only failures write output. Use the byte length to preserve embedded NULs before appending a newline.")
 				(then
 					(let written
 						(call fwrite
