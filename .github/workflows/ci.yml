@@ -1,0 +1,25 @@
+# Copyright (c) 2026 wove contributors
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+name: CI
+
+on:
+    push:
+        branches: [master]
+    pull_request:
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+jobs:
+    test:
+        runs-on: ubuntu-26.04
+        steps:
+            - uses: actions/checkout@v7.0.1
+              with:
+                  persist-credentials: false
+            - name: Install Wove nightly
+              run: make nightly
+            - name: Run inline tests
+              run: make test
