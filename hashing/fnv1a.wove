@@ -41,45 +41,54 @@
 
 		(use wove-file "../test/assert.wove" (only assert))
 
-		(let binary_hash 0xd6bea464u32)
 		(let padded "xhelloy")
 		(let text "hello")
+		(let byte_error "Hashing 00 ff should yield 0xd277c7a0")
+		(let padding_error "The span [1, 6) should hash only hello")
+		(let resume_error "Hashing he then llo should match hashing hello")
+		(let empty_error "An empty span should preserve the incoming state")
+		(let binary_error "Hashing 12 a5 00 ff from 0x12345678 should yield 0xd6bea464")
+		(let order_error "The word 0xff00a512 should hash as 12 a5 00 ff")
+		(let width_error "The word 0x68 should hash as 68 00 00 00")
 
 		(fn byte_hashes_zero_and_high_bits (params) (returns void)
 			(@pragma (test))
 			(body
 				(let zero (call fnv1a_byte fnv1a_seed 0u8))
-				(call assert (:eq? (call fnv1a_byte zero 255u8) 0xd277c7a0u32))))
+				(call assert (:eq? (call fnv1a_byte zero 255u8) 0xd277c7a0u32) &byte_error)))
 
 		(fn span_hashes_only_the_selected_bytes (params) (returns void)
 			(@pragma (test))
 			(body
-				(call assert (:eq? (call fnv1a_span fnv1a_seed &padded 1u32 6u32) 0x4f9f2cabu32))))
+				(call assert
+					(:eq? (call fnv1a_span fnv1a_seed &padded 1u32 6u32) 0x4f9f2cabu32)
+					&padding_error)))
 
 		(fn span_resumes_from_previous_hash (params) (returns void)
 			(@pragma (test))
 			(body
 				(let prefix (call fnv1a_span fnv1a_seed &text 0u32 2u32))
-				(call assert (:eq? (call fnv1a_span prefix &text 2u32 5u32) 0x4f9f2cabu32))))
+				(call assert
+					(:eq? (call fnv1a_span prefix &text 2u32 5u32) 0x4f9f2cabu32) &resume_error)))
 
 		(fn empty_span_preserves_state (params) (returns void)
 			(@pragma (test))
 			(body
 				(let state 0x12345678u32)
-				(call assert (:eq? (call fnv1a_span state &text text.len text.len) state))))
-
-		(fn span_hashes_binary_bytes_from_custom_state (params) (returns void)
-			(@pragma (test))
-			(body
-				(let bytes ([]u8{4}:new 18u8 165u8 0u8 255u8))
-				(call assert (:eq? (call fnv1a_span 0x12345678u32 &bytes 0u32 4u32) binary_hash))))
+				(call assert
+					(:eq? (call fnv1a_span state &text text.len text.len) state) &empty_error)))
 
 		(fn word_matches_little_endian_bytes (params) (returns void)
 			(@pragma (test))
 			(body
-				(call assert (:eq? (call fnv1a_u32_le 0x12345678u32 0xff00a512u32) binary_hash))))
+				(let bytes ([]u8{4}:new 18u8 165u8 0u8 255u8))
+				(let state 0x12345678u32)
+				(let expected (call fnv1a_span state &bytes 0u32 4u32))
+				(call assert (:eq? expected 0xd6bea464u32) &binary_error)
+				(call assert (:eq? (call fnv1a_u32_le state 0xff00a512u32) expected) &order_error)))
 
 		(fn word_includes_leading_zeroes (params) (returns void)
 			(@pragma (test))
 			(body
-				(call assert (:eq? (call fnv1a_u32_le fnv1a_seed 0x68u32) 0xc7700b7du32))))))
+				(call assert
+					(:eq? (call fnv1a_u32_le fnv1a_seed 0x68u32) 0xc7700b7du32) &width_error)))))

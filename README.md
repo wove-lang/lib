@@ -24,8 +24,10 @@ Start with `fnv1a_seed` and pass each returned hash to the next call.
 
 ## Test assertions
 
-Import `assert` inside a test-only group. A false condition exits the current
-test with status 1. The runner reports the test name and runs the remaining tests.
+Import `assert` inside a test-only group. Pass the condition and a
+borrowed message. On failure, `assert` prints the message to stderr with a
+newline and exits the current test with status 1. The runner reports the
+test name and continues with the remaining tests.
 
 ```lisp
 (group
@@ -34,9 +36,10 @@ test with status 1. The runner reports the test name and runs the remaining test
 	(use wove-lib "lib:test/assert.wove" (only assert))
 
 	(let empty "")
+	(let seed_error "An empty input should preserve the seed")
 
 	(fn empty_input_preserves_seed (params) (returns void)
 		(@pragma (test))
 		(body
-			(call assert (:eq? (call fnv1a_span fnv1a_seed &empty 0u32 0u32) fnv1a_seed)))))
+			(call assert (:eq? (call fnv1a_span fnv1a_seed &empty 0u32 0u32) fnv1a_seed) &seed_error))))
 ```
