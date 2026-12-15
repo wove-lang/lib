@@ -7,4 +7,4 @@ test: build/wovec
 	build/wovec test hashing/fnv1a.wove
 
 nightly build/wovec:
-	sh tools/nightly.sh
+	sh .github/tools/nightly.sh
