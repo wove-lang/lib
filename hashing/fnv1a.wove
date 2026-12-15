@@ -39,8 +39,9 @@
 		(@doc "Exercise the public hash operations with known 32-bit FNV-1a vectors.")
 		(@pragma (cfg test))
 
-		(use c-header "<stdlib.h>" (only exit))
+		(use wove-file "../test/assert.wove" (only assert))
 
+		(let binary_hash 0xd6bea464u32)
 		(let padded "xhelloy")
 		(let text "hello")
 
@@ -48,42 +49,37 @@
 			(@pragma (test))
 			(body
 				(let zero (call fnv1a_byte fnv1a_seed 0u8))
-				(if (:ne? (call fnv1a_byte zero 255u8) 0xd277c7a0u32)
-					(then (call exit 1i32)))))
+				(call assert (:eq? (call fnv1a_byte zero 255u8) 0xd277c7a0u32))))
 
 		(fn span_hashes_only_the_selected_bytes (params) (returns void)
 			(@pragma (test))
 			(body
-				(if (:ne? (call fnv1a_span fnv1a_seed &padded 1u32 6u32) 0x4f9f2cabu32)
-					(then (call exit 1i32)))))
+				(call assert (:eq? (call fnv1a_span fnv1a_seed &padded 1u32 6u32) 0x4f9f2cabu32))))
 
 		(fn span_resumes_from_previous_hash (params) (returns void)
 			(@pragma (test))
 			(body
 				(let prefix (call fnv1a_span fnv1a_seed &text 0u32 2u32))
-				(if (:ne? (call fnv1a_span prefix &text 2u32 5u32) 0x4f9f2cabu32)
-					(then (call exit 1i32)))))
+				(call assert (:eq? (call fnv1a_span prefix &text 2u32 5u32) 0x4f9f2cabu32))))
 
 		(fn empty_span_preserves_state (params) (returns void)
 			(@pragma (test))
 			(body
 				(let state 0x12345678u32)
-				(if (:ne? (call fnv1a_span state &text text.len text.len) state)
-					(then (call exit 1i32)))))
+				(call assert (:eq? (call fnv1a_span state &text text.len text.len) state))))
+
+		(fn span_hashes_binary_bytes_from_custom_state (params) (returns void)
+			(@pragma (test))
+			(body
+				(let bytes ([]u8{4}:new 18u8 165u8 0u8 255u8))
+				(call assert (:eq? (call fnv1a_span 0x12345678u32 &bytes 0u32 4u32) binary_hash))))
 
 		(fn word_matches_little_endian_bytes (params) (returns void)
 			(@pragma (test))
 			(body
-				(let bytes ([]u8{4}:new 18u8 165u8 0u8 255u8))
-				(let state 0x12345678u32)
-				(let expected (call fnv1a_span state &bytes 0u32 4u32))
-				(if (:ne? expected 0xd6bea464u32)
-					(then (call exit 1i32)))
-				(if (:ne? (call fnv1a_u32_le state 0xff00a512u32) expected)
-					(then (call exit 2i32)))))
+				(call assert (:eq? (call fnv1a_u32_le 0x12345678u32 0xff00a512u32) binary_hash))))
 
 		(fn word_includes_leading_zeroes (params) (returns void)
 			(@pragma (test))
 			(body
-				(if (:ne? (call fnv1a_u32_le fnv1a_seed 0x68u32) 0xc7700b7du32)
-					(then (call exit 1i32)))))))
+				(call assert (:eq? (call fnv1a_u32_le fnv1a_seed 0x68u32) 0xc7700b7du32))))))

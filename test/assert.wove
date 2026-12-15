@@ -1,0 +1,11 @@
+(module assert
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+
+	(use c-header "<stdlib.h>" (only exit))
+
+	(fn assert (params (condition bool)) (returns void)
+		(@doc "Fail the current test if the condition is false.")
+		(body
+			(if condition.not?
+				(then (call exit 1i32))))))
