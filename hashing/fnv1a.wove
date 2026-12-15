@@ -1,0 +1,89 @@
+(module fnv1a
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc `Compute standard 32-bit FNV-1a over bytes, spans, and words.
+
+	Start with fnv1a_seed or resume from a previous state. The caller
+	supplies separators and chooses component order.`)
+
+	(let fnv1a_seed 0x811c9dc5u32)
+
+	(fn fnv1a_byte (params (hash u32) (byte u8)) (returns u32)
+		(@doc "XOR the input byte and multiply by the FNV prime modulo 2^32.")
+		(body
+			(return (:mul (:xor hash byte.to-u32) 0x01000193u32))))
+
+	(fn fnv1a_span (params (hash u32) (bytes &[]u8) (start u32) (end u32)) (returns u32)
+		(@doc "Hash a half-open byte span in source order, starting from the incoming state.")
+		(body
+			(let-mut state hash)
+			(let-mut cursor start)
+
+			(while (:lt? cursor end)
+				(@doc "Hash only the supplied span. An empty span leaves the state unchanged.")
+				(body
+					(:set state (call fnv1a_byte state bytes[cursor]))
+					(:set cursor cursor.inc)))
+
+			(return state)))
+
+	(fn fnv1a_u32_le (params (hash u32) (word u32)) (returns u32)
+		(@doc "Hash all four bytes of a word in little-endian order, including zero bytes.")
+		(body
+			(let first (call fnv1a_byte hash (:and.to-u8 word 255u32)))
+			(let second (call fnv1a_byte first (:and.to-u8 (:shr word 8i32) 255u32)))
+			(let third (call fnv1a_byte second (:and.to-u8 (:shr word 16i32) 255u32)))
+			(return (call fnv1a_byte third (:shr.to-u8 word 24i32)))))
+
+	(group
+		(@doc "Exercise the public hash operations with known 32-bit FNV-1a vectors.")
+		(@pragma (cfg test))
+
+		(use c-header "<stdlib.h>" (only exit))
+
+		(let padded "xhelloy")
+		(let text "hello")
+
+		(fn byte_hashes_zero_and_high_bits (params) (returns void)
+			(@pragma (test))
+			(body
+				(let zero (call fnv1a_byte fnv1a_seed 0u8))
+				(if (:ne? (call fnv1a_byte zero 255u8) 0xd277c7a0u32)
+					(then (call exit 1i32)))))
+
+		(fn span_hashes_only_the_selected_bytes (params) (returns void)
+			(@pragma (test))
+			(body
+				(if (:ne? (call fnv1a_span fnv1a_seed &padded 1u32 6u32) 0x4f9f2cabu32)
+					(then (call exit 1i32)))))
+
+		(fn span_resumes_from_previous_hash (params) (returns void)
+			(@pragma (test))
+			(body
+				(let prefix (call fnv1a_span fnv1a_seed &text 0u32 2u32))
+				(if (:ne? (call fnv1a_span prefix &text 2u32 5u32) 0x4f9f2cabu32)
+					(then (call exit 1i32)))))
+
+		(fn empty_span_preserves_state (params) (returns void)
+			(@pragma (test))
+			(body
+				(let state 0x12345678u32)
+				(if (:ne? (call fnv1a_span state &text text.len text.len) state)
+					(then (call exit 1i32)))))
+
+		(fn word_matches_little_endian_bytes (params) (returns void)
+			(@pragma (test))
+			(body
+				(let bytes ([]u8{4}:new 18u8 165u8 0u8 255u8))
+				(let state 0x12345678u32)
+				(let expected (call fnv1a_span state &bytes 0u32 4u32))
+				(if (:ne? expected 0xd6bea464u32)
+					(then (call exit 1i32)))
+				(if (:ne? (call fnv1a_u32_le state 0xff00a512u32) expected)
+					(then (call exit 2i32)))))
+
+		(fn word_includes_leading_zeroes (params) (returns void)
+			(@pragma (test))
+			(body
+				(if (:ne? (call fnv1a_u32_le fnv1a_seed 0x68u32) 0xc7700b7du32)
+					(then (call exit 1i32)))))))
