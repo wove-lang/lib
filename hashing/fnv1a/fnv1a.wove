@@ -6,6 +6,19 @@
 	Start with fnv1a_seed or resume from a previous state. The caller
 	supplies separators and chooses component order.`)
 
+	(use wove-file "../hasher" (only (type Hasher)))
+
+	(impl Hasher Fnv1a
+		(type Digest u32)
+		(fn init fnv1a)
+		(fn update fnv1a_update)
+		(fn finish fnv1a_finish))
+
+	(struct Fnv1a
+		(@doc "Keep the running 32-bit FNV-1a hash.")
+		(fields
+			(value u32)))
+
 	(let fnv1a_seed 0x811c9dc5u32)
 
 	(fn fnv1a_byte (params (hash u32) (byte u8)) (returns u32)
@@ -35,11 +48,51 @@
 			(let third (call fnv1a_byte second (:and.to-u8 (:shr word 16i32) 255u32)))
 			(return (call fnv1a_byte third (:shr.to-u8 word 24i32)))))
 
+	(fn fnv1a (params) (returns Fnv1a)
+		(@doc "Start a 32-bit hash at the FNV offset basis.")
+		(body
+			(return (Fnv1a:new (value fnv1a_seed)))))
+
+	(fn fnv1a_update (params (hash (mut Fnv1a)) (bytes &[]u8)) (returns void)
+		(@doc "Continue the running hash over the entire input view.")
+		(body
+			(:set hash/value (call fnv1a_span hash/value &bytes 0u32 bytes.len))))
+
+	(fn fnv1a_finish (params (state Fnv1a)) (returns u32)
+		(@doc "Read the current hash as a 32-bit integer.")
+		(body
+			(return state/value)))
+
+	(fn fnv1a_digest (params (bytes &[]u8)) (returns u32)
+		(@doc "Hash one complete byte view through the incremental interface.")
+		(body
+			(let-mut hash (Fnv1a:init))
+			(hash.update &bytes)
+			(return hash.finish)))
+
 	(group
 		(@doc "Exercise the public hash operations with known 32-bit FNV-1a vectors.")
 		(@pragma (cfg test))
 
 		(use wove-file "../../test/assert" (only assert))
+
+		(fn incremental_hash_preserves_snapshots (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut hash (Fnv1a:init))
+				(call assert
+					(:eq? hash.finish fnv1a_seed) "Empty FNV-1a must return the offset basis")
+				(call fnv1a_update (&mut hash) "foo")
+				(let prefix hash.finish)
+				(call assert (:eq? prefix 0xa9f37ed7u32) "FNV-1a of foo")
+				(call fnv1a_update (&mut hash) "")
+				(call assert (:eq? hash.finish prefix) "Empty updates must preserve the state")
+				(call fnv1a_update (&mut hash) "bar")
+				(call assert
+					(:eq? hash.finish 0xbf9cf968u32) "FNV-1a of foobar after finishing foo")
+				(call assert
+					(:eq? hash.finish (call fnv1a_digest "foobar"))
+					"One-shot and split FNV-1a must agree")))
 
 		(fn byte_hashes_zero_and_high_bits (params) (returns void)
 			(@pragma (test))
