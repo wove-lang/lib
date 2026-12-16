@@ -32,6 +32,7 @@ test: build/wovec
 	build/wovec test text/width/width.wove
 	build/wovec test text/escape/escape.wove
 	build/wovec test json/json.wove
+	build/wovec test path/posix/posix.wove
 
 nightly build/wovec:
 	sh .github/tools/nightly.sh
