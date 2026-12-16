@@ -34,6 +34,7 @@ test: build/wovec
 	build/wovec test text/width/width.wove
 	build/wovec test text/escape/escape.wove
 	build/wovec test io/write/write.wove
+	build/wovec test io/process/process.wove
 	build/wovec test json/json.wove
 	build/wovec test math/uint128/uint128.wove
 	build/wovec test path/posix/posix.wove
