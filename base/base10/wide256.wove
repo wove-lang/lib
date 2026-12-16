@@ -1,0 +1,77 @@
+(module base10_256
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Format decimal integers into a caller-provided byte view, retaining any fitting prefix.")
+
+	(fn write_decimal_u256 (params (output (mut []u8)) (offset u32) (value u256)) (returns (optional u32))
+		(body
+			(if (:gte? offset output.len)
+				(then (return (optional:none u32))))
+			(let-mut digits ([]u8{78}:repeat 0u8))
+			(let-mut count 0u32)
+			(let-mut remaining value)
+			(while true
+				(body
+					(let quotient (:div remaining 10u256))
+					(let digit (:sub remaining (:mul quotient 10u256)))
+					(:set digits count (:add.to-u8 digit 48u256))
+					(:set remaining quotient)
+					(:set count count.inc)
+					(if remaining.eqz?
+						(then (break)))))
+			(let-mut next offset)
+			(while count.gtz?
+				(body
+					(if (:gte? next output.len)
+						(then (return (optional:none u32))))
+					(:set count count.dec)
+					(:set output next digits[count])
+					(:set next next.inc)))
+			(return (optional:some next))))
+
+	(fn write_decimal_i256 (params (output (mut []u8)) (offset u32) (value i256)) (returns (optional u32))
+		(body
+			(if value.ltz?
+				(@doc "Compute the signed minimum's magnitude without negating it.")
+				(then
+					(if (:gte? offset output.len)
+						(then (return (optional:none u32))))
+					(:set output offset 45u8)
+					(let base (:sub.to-u256 -1i256 value))
+					(return (call write_decimal_u256 (&mut output) offset.inc base.inc))))
+
+			(return (call write_decimal_u256 (&mut output) offset value.to-u256))))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../bytes" (only bytes_equal))
+		(use wove-file "../../test/assert/core.wove" (only assert))
+
+		(fn extremes_256 (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut dest ([]u8:alloc 79u32))
+				(let end (call write_decimal_u256 (&mut dest) 1u32 u256:MAX))
+				(call assert
+					(:and?
+						(:eq? end.unwrap dest.len)
+						(call bytes_equal
+							&dest[1u32..79u32]
+							"115792089237316195423570985008687907853269984665640564039457584007913129639935"))
+					"Unsigned maximum at offset")
+				(let signed (call write_decimal_i256 (&mut dest) 0u32 i256:MIN))
+				(let used signed.unwrap)
+				(call assert
+					(call bytes_equal
+						&dest[0u32..used]
+						"-57896044618658097711785492504343953926634992332820282019728792003956564819968")
+					"Signed minimum")
+				(let short (call write_decimal_i256 (&mut dest) 77u32 -123i256))
+				(call assert
+					(:and? short.none? (call bytes_equal &dest[77u32..79u32] "-1"))
+					"Short output retains prefix")
+				(let zero (call write_decimal_u256 (&mut dest) 0u32 0u256))
+				(call assert
+					(:and? (:eq? zero.unwrap 1u32) (:eq? dest[0u32] 48u8))
+					"Zero emits one digit")))))

@@ -6,8 +6,24 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 # Base encodings
 
 Set `"paths": {"lib": "vendor/wove-lib"}` in your project's `wovec.jsonc`,
-adjusting the path to your checkout. Each directory provides its alphabet,
-encoder and decoder through one import.
+adjusting the path to your checkout.
+
+## Decimal integers
+
+Import `lib:base/base10` for 32-bit and 64-bit writers and decimal reading.
+The separate `lib:base/base10/wide128.wove` and `lib:base/base10/wide256.wove`
+modules require target support for those widths. The latter requires C23.
+
+- `write_decimal_u32 (&mut output) offset value` returns the optional end
+  offset. Short buffers keep the fitting prefix. The same contract applies to
+  the signed and unsigned 32, 64, 128 and 256-bit writers.
+- `read_decimal_digits bytes start end max_prefix max_last` accepts unsigned
+  ASCII digits up to a u32 limit supplied as its quotient and remainder by ten.
+  The result contains validity, significant digit offset and magnitude.
+- `read_bounded_decimal_spelling bytes start end maximum` accepts an arbitrary
+  width using a canonical unsigned decimal bound and returns the optional
+  first significant offset. All-zero inputs keep one zero. Handle signs before
+  supplying the half-open digit span.
 
 ## Encoder
 
