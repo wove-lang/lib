@@ -9,13 +9,13 @@
 
 	Scan errors are 1 unterminated string, 2 malformed escape, and 3 literal
 	control byte. Scalar validation and decoding report error 4 at an
-	unpaired surrogate. Decoding also reports error 5 at the first scalar
+	unpaired surrogate or malformed raw scalar. Decoding also reports error 5 at the first scalar
 	that exceeds the supplied output. The written prefix ends on a scalar
 	boundary. Zero indicates success in all three operations.`)
 
 	(use wove-file "../../base/base16" (only (as base16_digit_value hex_digit_value)))
 	(use wove-file "../../bytes/writer" (only (type ByteWriter) (as write_byte json_byte)))
-	(use wove-file "../utf8" (only utf8_scalar_width utf8_encode has_invalid_utf8 utf8_width copy_utf8_scalar))
+	(use wove-file "../utf8" (only utf8_scalar_width utf8_encode has_invalid_utf8 valid_utf8_width copy_utf8_scalar))
 
 	(struct QuotedSpan
 		(@doc "Delimit a quoted source literal or anchor the error that prevented reading it.")
@@ -233,7 +233,17 @@
 
 					(return (call string_unit (:add start 2u32) (call short_escape_value escape)))))
 
-			(return (call string_unit (:add start (call utf8_width byte)) -1i32))))
+			(if (:lt? byte 128u8)
+				(@doc "ASCII consumes exactly one payload byte.")
+				(then (return (call string_unit start.inc -1i32))))
+
+			(let width (call valid_utf8_width &source[0u32..limit] start byte))
+
+			(if width.eqz?
+				(@doc "Reject an invalid or truncated sequence at its lead before advancing.")
+				(then (return (QuotedUnit:new (end start.inc) (scalar 0i32) (error 4u32)))))
+
+			(return (call string_unit (:add start width) -1i32))))
 
 	(fn validate_double_quoted_scalars (params (source &[]u8) (start u32) (end u32)) (returns QuotedSpan)
 		(@doc "Validate the scalars in a scanned double-quoted span without writing output.")
