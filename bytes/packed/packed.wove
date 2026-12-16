@@ -1,0 +1,151 @@
+(module packed_arguments
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Read bounded NUL-terminated argument words and match immutable option lists.")
+
+	(use wove-file "../bytes.wove" (only bytes_copy (as bytes_equal equal_bytes) (as bytes_starts_with starts_with)))
+
+	(fn argument_end (params (packed &[]u8) (start u32)) (returns u32)
+		(@doc "Find the next terminator in the counted argument view.")
+		(body
+			(let-mut end start)
+
+			(while (:and? (:lt? end packed.len) packed[end].nez?)
+				(@doc "An unterminated prefix cannot authorize a split.")
+				(body
+					(:set end end.inc)))
+
+			(return end)))
+
+	(fn list_matches (params (option &[]u8) (words &[]u8) (prefix bool)) (returns bool)
+		(@doc "Match packed constant words exactly or as prefixes.")
+		(body
+			(let-mut cursor 0u32)
+
+			(while (:lt? cursor words.len)
+				(@doc "Each constant word has its own NUL terminator.")
+				(body
+					(let end (call argument_end &words cursor))
+					(let word &words[cursor..end])
+					(let matches
+						(if prefix
+							(@doc "Prefix families and exact flags retain separate matching contracts.")
+							(then (call starts_with &option &word))
+							(else (call equal_bytes &option &word))))
+
+					(if matches
+						(@doc "Return immediately when the current constant word matches the requested option.")
+						(then (return true)))
+
+					(if (:eq? end words.len)
+						(@doc "An unterminated final word leaves no further complete list entry to inspect.")
+						(then (return false)))
+
+					(:set cursor end.inc)))
+
+			(return false)))
+
+	(fn valid_program (params (program &[]u8)) (returns bool)
+		(@doc "Reject empty program names and embedded NUL bytes before calling C.")
+		(body
+			(let length program.len)
+			(let-mut index 0u32)
+
+			(while (:lt? index length)
+				(@doc "An embedded NUL would change the executable name seen by C.")
+				(body
+					(if program[index].eqz?
+						(@doc "Reject the invalid program with a host failure status instead of a bridge trap.")
+						(then (return false)))
+
+					(:set index index.inc)))
+
+			(return length.gtz?)))
+
+	(fn count_arguments (params (packed &[]u8)) (returns (optional u32))
+		(@doc "Count argv[0] and each terminated user argument, including each empty row.")
+		(body
+			(let length packed.len)
+
+			(if length.eqz?
+				(@doc "An empty packed view represents no user arguments.")
+				(then (return (optional:some 1u32))))
+
+			(if packed[length.dec].nez?
+				(@doc "Every nonempty packed view must end with its final argument's terminator.")
+				(then (return (optional:none u32))))
+
+			(let-mut index 0u32)
+			(let-mut count 1u32)
+
+			(while (:lt? index length)
+				(@doc "Count separators without changing any embedded UTF-8 or raw argument bytes.")
+				(body
+					(if packed[index].eqz?
+						(@doc "Each NUL ends a row, including when consecutive NUL bytes occur.")
+						(then
+							(if (:eq? count u32:MAX)
+								(@doc "The argv owner includes its executable row and must fit the unsigned array domain.")
+								(then (return (optional:none u32))))
+
+							(:set count count.inc)))
+
+					(:set index index.inc)))
+
+			(return (optional:some count))))
+
+	(fn copy_argument (params (value &[]u8)) (returns []u8)
+		(@doc "Give each argument a distinct byte owner, including empty arguments.")
+		(body
+			(let-mut owned ([]u8:alloc value.len))
+			(let end (call bytes_copy &value (&mut owned) 0u32))
+			(return (move owned))))
+
+	(fn argument_vector (params (program &[]u8) (packed &[]u8) (count u32)) (returns [][]u8)
+		(@doc "Split the validated packed view into the owner rows expected by c-ext-cstrs.")
+		(body
+			(let-mut rows ([]([] u8):alloc count))
+			(:set rows 0u32 (call copy_argument &program))
+			(let-mut begin 0u32)
+			(let-mut row 1u32)
+
+			(while (:lt? begin packed.len)
+				(@doc "Use count_arguments on the same input first. Each row includes a terminator.")
+				(body
+					(let end (call argument_end &packed begin))
+					(:set rows row (call copy_argument &packed[begin..end]))
+					(:set row row.inc)
+					(:set begin end.inc)))
+
+			(return (move rows))))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert/core.wove" (only assert assert_bytes))
+
+		(fn packed_rows (params) (returns void)
+			(@pragma (test))
+			(body
+				(let data ([]u8{4}:new 0u8 97u8 0u8 0u8))
+				(let size (call count_arguments &data))
+				(call assert (:eq? size.unwrap 4u32) "include executable and empty rows")
+				(let rows (call argument_vector "app" &data size.unwrap))
+				(call assert_bytes &rows[0u32] "app" "executable first")
+				(call assert_bytes &rows[1u32] "" "leading empty")
+				(call assert_bytes &rows[2u32] "a" "strip terminator")
+				(call assert_bytes &rows[3u32] "" "trailing empty")
+				(let empty (call count_arguments ""))
+				(call assert (:eq? empty.unwrap 1u32) "executable alone")
+				(let bad (call count_arguments "bad"))
+				(call assert bad.none? "reject missing terminator")
+				(call assert (:not? (call valid_program &data)) "embedded NUL")))
+
+		(fn word_matching (params) (returns void)
+			(@pragma (test))
+			(body
+				(let data ([]u8{4}:new 97u8 0u8 98u8 0u8))
+				(call assert (call list_matches "b" &data false) "second option")
+				(call assert (:not? (call list_matches "ab" &data false)) "exact spelling")
+				(call assert (call list_matches "ab" &data true) "prefix spelling")
+				(call assert (:eq? (call argument_end "abc" 1u32) 3u32) "bounded scan")))))
