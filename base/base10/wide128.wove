@@ -4,38 +4,54 @@
 	(@doc "Format decimal integers into a caller-provided byte view, retaining any fitting prefix.")
 
 	(fn write_decimal_u128 (params (output (mut []u8)) (offset u32) (value u128)) (returns (optional u32))
+		(@doc "Return the end offset on success. A short view retains the most significant digits that fit.")
 		(body
 			(if (:gte? offset output.len)
+				(@doc "Even one digit or sign needs a writable byte at the starting position.")
 				(then (return (optional:none u32))))
+
 			(let-mut digits ([]u8{39}:repeat 0u8))
 			(let-mut count 0u32)
 			(let-mut remaining value)
+
 			(while true
+				(@doc "Division produces digits in reverse order. Extract one digit even for zero.")
 				(body
 					(let quotient (:div remaining 10u128))
 					(let digit (:sub remaining (:mul quotient 10u128)))
 					(:set digits count (:add.to-u8 digit 48u128))
 					(:set remaining quotient)
 					(:set count count.inc)
+
 					(if remaining.eqz?
+						(@doc "Stop once no more significant digits remain.")
 						(then (break)))))
+
 			(let-mut next offset)
+
 			(while count.gtz?
+				(@doc "Drain the reversed digits from the most significant end to preserve the fitting prefix.")
 				(body
 					(if (:gte? next output.len)
+						(@doc "Report incomplete output before touching a byte outside the view.")
 						(then (return (optional:none u32))))
+
 					(:set count count.dec)
 					(:set output next digits[count])
 					(:set next next.inc)))
+
 			(return (optional:some next))))
 
 	(fn write_decimal_i128 (params (output (mut []u8)) (offset u32) (value i128)) (returns (optional u32))
+		(@doc "Include the sign in the bounded output prefix and return the optional end offset.")
 		(body
 			(if value.ltz?
 				(@doc "Compute the signed minimum's magnitude without negating it.")
 				(then
 					(if (:gte? offset output.len)
+						(@doc "Even one digit or sign needs a writable byte at the starting position.")
 						(then (return (optional:none u32))))
+
 					(:set output offset 45u8)
 					(let base (:sub.to-u128 -1i128 value))
 					(return (call write_decimal_u128 (&mut output) offset.inc base.inc))))

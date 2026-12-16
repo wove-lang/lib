@@ -4,12 +4,14 @@
 	(@doc "In-place heapsort for copyable values. Contextual comparisons can stop before committing a failed comparison.")
 
 	(enum SortPhase
+		(@doc "Choose between comparing siblings, comparing the parent to the selected child and completing the sort.")
 		(variants
 			(Children)
 			(Parent)
 			(Done)))
 
 	(struct Sort
+		(@doc "Only left and right are caller inputs to the comparison. The heap occupies the prefix below limit.")
 		(fields
 			(phase SortPhase)
 			(start u32)
@@ -19,39 +21,50 @@
 			(right u32)))
 
 	(fn descend (params (s (mut Sort))) (returns void)
+		(@doc "The root has a left child. Compare siblings first when both exist, otherwise compare the parent with its only child.")
 		(body
 			(let child (:shl.inc s/root 1i32))
+
 			(if (:lt? child.inc s/limit)
+				(@doc "Select the later child before testing the parent.")
 				(then
 					(:set s/phase SortPhase:Children)
 					(:set s/left child)
 					(:set s/right child.inc)
 					(return)))
+
 			(:set s/phase SortPhase:Parent)
 			(:set s/left s/root)
 			(:set s/right child)))
 
 	(fn sort_begin (params (count u32)) (returns Sort)
+		(@doc "Initialize the active prefix at its last parent. Count must fit the supplied slice.")
 		(body
 			(let-mut s
 				(Sort:new
 					(phase SortPhase:Done) (start 0u32) (limit count) (root 0u32) (left 0u32)
 					(right 0u32)))
+
 			(if (:gt? count 1u32)
+				(@doc "Empty and singleton prefixes have no comparisons.")
 				(then
 					(let parents (:div count 2u32))
 					(:set s/start parents.dec)
 					(:set s/root parents.dec)
 					(call descend (&mut s))))
+
 			(return s)))
 
 	(fn sort_pending (params (s &Sort)) (returns bool)
+		(@doc "Read the comparison indices only while a comparison is pending.")
 		(body
 			(match s/phase
+				(@doc "A completed cursor makes no further requests.")
 				(case Done (return false))
 				(case _ (return true)))))
 
 	(fn swap (generic (type T)) (params (items (mut []T)) (a u32) (b u32)) (returns void)
+		(@doc "Read both copyable values before mutating either position.")
 		(body
 			(let x items[a])
 			(let y items[b])
@@ -62,40 +75,55 @@
 		(@doc "Supply whether items[left] precedes items[right]. Only swap complete values, so cancellation always preserves the permutation.")
 		(body
 			(match s/phase
+				(@doc "Each result answers exactly one outstanding comparison.")
 				(case Done (return))
 				(case Children
 					(if (bool:not? less)
+						(@doc "Select the left child on ties for deterministic exchanges.")
 						(then (set s/right s/left)))
+
 					(set s/left s/root)
 					(set s/phase SortPhase:Parent)
 					(return))
 				(case Parent
 					(if less
+						(@doc "Move the later child up only when the parent precedes it.")
 						(then
 							(call (specialize swap T) (&mut items) s/root s/right)
 							(set s/root s/right)
+
 							(if (u32:lt? s/root (u32:div s/limit 2u32))
+								(@doc "Continue the same descent only while the displaced parent has children.")
 								(then
 									(call descend (&mut s))
 									(return)))))))
+
 			(if (u32:gt? s/start 0u32)
+				(@doc "Build parents in reverse order. After the root is settled, extract the maximum into the shrinking suffix.")
 				(then
 					(set s/start (u32:sub s/start 1u32))
 					(set s/root s/start))
 				(else
 					(set s/limit (u32:sub s/limit 1u32))
 					(call (specialize swap T) (&mut items) 0u32 s/limit)
+
 					(if (u32:lt? s/limit 2u32)
+						(@doc "The final singleton is already in place.")
 						(then
 							(set s/phase SortPhase:Done)
 							(return)))
+
 					(set s/root 0u32)))
+
 			(call descend (&mut s))))
 
 	(fn sort (generic (type T) (fn Less (fn-type (params T T) (returns bool)))) (params (items (mut []T))) (returns void)
+		(@doc "Sort a slice in place using a strict comparison on copyable elements.")
 		(body
 			(let-mut s (call sort_begin ([]:len items)))
+
 			(while (call sort_pending &s)
+				(@doc "Supply each comparison before the cursor exchanges any values.")
 				(body
 					(let less (call Less items[s/left] items[s/right]))
 					(call (specialize sort_step T) (&mut s) (&mut items) less)))))
