@@ -1,0 +1,169 @@
+(module sorting
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "In-place heapsort for copyable values. Contextual comparisons can stop before committing a failed comparison.")
+
+	(enum SortPhase
+		(variants
+			(Children)
+			(Parent)
+			(Done)))
+
+	(struct Sort
+		(fields
+			(phase SortPhase)
+			(start u32)
+			(limit u32)
+			(root u32)
+			(left u32)
+			(right u32)))
+
+	(fn descend (params (s (mut Sort))) (returns void)
+		(body
+			(let child (:shl.inc s/root 1i32))
+			(if (:lt? child.inc s/limit)
+				(then
+					(:set s/phase SortPhase:Children)
+					(:set s/left child)
+					(:set s/right child.inc)
+					(return)))
+			(:set s/phase SortPhase:Parent)
+			(:set s/left s/root)
+			(:set s/right child)))
+
+	(fn sort_begin (params (count u32)) (returns Sort)
+		(body
+			(let-mut s
+				(Sort:new
+					(phase SortPhase:Done) (start 0u32) (limit count) (root 0u32) (left 0u32)
+					(right 0u32)))
+			(if (:gt? count 1u32)
+				(then
+					(let parents (:div count 2u32))
+					(:set s/start parents.dec)
+					(:set s/root parents.dec)
+					(call descend (&mut s))))
+			(return s)))
+
+	(fn sort_pending (params (s &Sort)) (returns bool)
+		(body
+			(match s/phase
+				(case Done (return false))
+				(case _ (return true)))))
+
+	(fn swap (generic (type T)) (params (items (mut []T)) (a u32) (b u32)) (returns void)
+		(body
+			(let x items[a])
+			(let y items[b])
+			([]:set items a y)
+			([]:set items b x)))
+
+	(fn sort_step (generic (type T)) (params (s (mut Sort)) (items (mut []T)) (less bool)) (returns void)
+		(@doc "Supply whether items[left] precedes items[right]. Only swap complete values, so cancellation always preserves the permutation.")
+		(body
+			(match s/phase
+				(case Done (return))
+				(case Children
+					(if (bool:not? less)
+						(then (set s/right s/left)))
+					(set s/left s/root)
+					(set s/phase SortPhase:Parent)
+					(return))
+				(case Parent
+					(if less
+						(then
+							(call (specialize swap T) (&mut items) s/root s/right)
+							(set s/root s/right)
+							(if (u32:lt? s/root (u32:div s/limit 2u32))
+								(then
+									(call descend (&mut s))
+									(return)))))))
+			(if (u32:gt? s/start 0u32)
+				(then
+					(set s/start (u32:sub s/start 1u32))
+					(set s/root s/start))
+				(else
+					(set s/limit (u32:sub s/limit 1u32))
+					(call (specialize swap T) (&mut items) 0u32 s/limit)
+					(if (u32:lt? s/limit 2u32)
+						(then
+							(set s/phase SortPhase:Done)
+							(return)))
+					(set s/root 0u32)))
+			(call descend (&mut s))))
+
+	(fn sort (generic (type T) (fn Less (fn-type (params T T) (returns bool)))) (params (items (mut []T))) (returns void)
+		(body
+			(let-mut s (call sort_begin ([]:len items)))
+			(while (call sort_pending &s)
+				(body
+					(let less (call Less items[s/left] items[s/right]))
+					(call (specialize sort_step T) (&mut s) (&mut items) less)))))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert/core.wove" (only assert))
+
+		(fn before (params (a u32) (b u32)) (returns bool)
+			(body
+				(return (:lt? a b))))
+
+		(fn duplicates (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut values ([]u32:alloc 5u32))
+				(:set values 0u32 4u32)
+				(:set values 1u32 2u32)
+				(:set values 2u32 4u32)
+				(:set values 3u32 0u32)
+				(:set values 4u32 1u32)
+				(call (specialize sort u32 before) (&mut values))
+				(call assert
+					(:and?
+						values[0u32].eqz?
+						(:eq? values[1u32] 1u32)
+						(:eq? values[2u32] 2u32)
+						(:eq? values[3u32] 4u32)
+						(:eq? values[4u32] 4u32))
+					"Sort preserves repeated values")))
+
+		(fn complete_levels (params) (returns void)
+			(@pragma (test))
+			(body
+				(for (let count) (range 0u32 130u32)
+					(body
+						(let-mut rows ([]u32:alloc count))
+						(for (let i) (range 0u32 count)
+							(body
+								(:set rows i (:sub count i))))
+						(call (specialize sort u32 before) (&mut rows))
+						(for (let i) (range 0u32 count)
+							(body
+								(call assert
+									(:eq? rows[i] i.inc)
+									"Every rank appears once across complete and partial levels")))))))
+
+		(fn prefix (params) (returns void)
+			(@pragma (test))
+			(body
+				(let empty (call sort_begin 0u32))
+				(let one (call sort_begin 1u32))
+				(call assert
+					(:not? (call sort_pending &empty)) "Empty input requests no comparison")
+				(call assert (:not? (call sort_pending &one)) "Single input requests no comparison")
+				(let-mut values ([]u32:alloc 3u32))
+				(:set values 0u32 1u32)
+				(:set values 1u32 2u32)
+				(:set values 2u32 3u32)
+				(let-mut s (call sort_begin 2u32))
+				(while (call sort_pending &s)
+					(body
+						(let less (:gt? values[s/left] values[s/right]))
+						(call (specialize sort_step u32) (&mut s) (&mut values) less)))
+				(call assert
+					(:and?
+						(:eq? values[0u32] 2u32)
+						(:eq? values[1u32] 1u32)
+						(:eq? values[2u32] 3u32))
+					"Descending prefix leaves suffix intact")))))
