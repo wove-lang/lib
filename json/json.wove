@@ -1,0 +1,1246 @@
+(module json
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc `Parse one JSON or JSONC value into caller-owned rows.
+
+	The root occupies row zero. Each value occupies one row, in source
+	order. Object values also carry their member key's quoted span.
+	Use key_known to distinguish members. Containers link their children
+	in source order through first_child and next_sibling. Absent links
+	are -1. Kinds are the shared JsonKind value classes: Object, Array, String,
+	Number, True, False, and Null. NoValue marks an unfilled row. All source spans are half-open UTF-8 byte ranges.
+	Number spans preserve the complete original lexeme. Call json_parse for
+	JSON separator rules or jsonc_parse_with_options to allow a single final
+	comma after a member or item.
+
+	A successful parse reports the populated row count and the root span.
+	On failure, discard the rows. Use JsonError to identify the failure.`)
+
+	(use wove-file "../base/base10" (only write_decimal_i32 write_decimal_u32))
+	(use wove-file "../bytes/writer" (only (type ByteWriter) written_offset (as write_byte json_byte) (as write_prefix json_keyword)))
+	(use wove-file "../text/escape" (only scan_double_quoted validate_double_quoted_scalars decode_double_quoted (as write_quoted json_quoted)))
+	(use wove-file "../text/utf8" (only utf8_invalid_offset))
+
+	(group
+		(@doc "Tokenize input and frame one stream value at a time.")
+
+		(enum JsonSyntax
+			(@doc "Select strict JSON, JSON with comments, or comments and trailing commas.")
+			(variants
+				(Strict)
+				(Comments)
+				(Trailing)))
+
+		(enum JsonKind
+			(@doc "NoValue is the default for unfilled or neutral carriers. Error codes and source spans distinguish trivia, EOF and failures; Null is an actual JSON value.")
+			(variants
+				(NoValue)
+				(Object)
+				(Array)
+				(String)
+				(Number)
+				(True)
+				(False)
+				(Null)))
+
+		(fn json_kind_is_container (params (kind JsonKind)) (returns bool)
+			(@doc "Only objects and arrays have children and require closing delimiters.")
+			(body
+				(return (:or? (:eq? kind JsonKind:Object) (:eq? kind JsonKind:Array)))))
+
+		(fn json_kind_is_scalar (params (kind JsonKind)) (returns bool)
+			(@doc "Complete scalar tokens need no delimiter walk. The neutral NoValue state is neither a scalar nor a container.")
+			(body
+				(return
+					(:or?
+						(:eq? kind JsonKind:String)
+						(:eq? kind JsonKind:Number)
+						(:eq? kind JsonKind:True)
+						(:eq? kind JsonKind:False)
+						(:eq? kind JsonKind:Null)))))
+
+		(enum JsonError
+			(@doc "Identify the first rejected input or capacity boundary at its source span.")
+			(variants
+				(None)
+				(InvalidUtf8)
+				(ExpectedValue)
+				(MalformedString)
+				(MalformedNumber)
+				(MalformedLiteral)
+				(UnterminatedComment)
+				(ExpectedKey)
+				(ExpectedColon)
+				(ExpectedSeparator)
+				(TrailingContent)
+				(RowCapacity)
+				(OutputCapacity)
+				(InvalidOffset)))
+
+		(let true_keyword "true")
+		(let false_keyword "false")
+		(let null_keyword "null")
+
+		(struct JsonToken
+			(@doc "Locate a JSON lexeme in the original byte stream or mark the range of a lexical error.")
+			(fields
+				(kind JsonKind)
+				(start u32)
+				(end u32)
+				(error JsonError)))
+
+		(fn json_peek (params (source &[]u8) (at u32)) (returns u8)
+			(@doc "Read a byte or return zero at the end of the view.")
+			(body
+				(if (:not-lt? at source.len)
+					(@doc "The virtual end byte is neither trivia nor valid JSON punctuation.")
+					(then (return 0u8)))
+
+				(return source[at])))
+
+		(fn json_token (params (kind JsonKind) (start u32) (end u32)) (returns JsonToken)
+			(@doc "Create a successful token with its original byte span.")
+			(body
+				(return (JsonToken:new (kind kind) (start start) (end end) (error JsonError:None)))))
+
+		(fn json_lex_error (params (error JsonError) (start u32) (end u32)) (returns JsonToken)
+			(@doc "Retain the source span that caused a lexical or syntax error.")
+			(body
+				(return
+					(JsonToken:new (kind JsonKind:NoValue) (start start) (end end) (error error)))))
+
+		(fn json_error_at (params (source &[]u8) (error JsonError) (at u32)) (returns JsonToken)
+			(@doc "Locate an unexpected byte, or use an empty span at end of input.")
+			(body
+				(if (:eq? at source.len)
+					(@doc "At EOF the span has no byte to cover.")
+					(then (return (call json_lex_error error at at))))
+
+				(return (call json_lex_error error at at.inc))))
+
+		(fn json_whitespace (params (byte u8)) (returns bool)
+			(@doc "Recognize exactly the four ASCII bytes that JSON treats as whitespace.")
+			(body
+				(return (:or? (:eq? byte 32u8) (:eq? byte 9u8) (:eq? byte 10u8) (:eq? byte 13u8)))))
+
+		(fn line_comment_end (params (source &[]u8) (start u32)) (returns u32)
+			(@doc "Skip a line comment up to a physical line ending or EOF.")
+			(body
+				(let-mut cursor start)
+
+				(while (:lt? cursor source.len)
+					(@doc "Only actual CR and LF bytes end a line comment.")
+					(body
+						(let byte source[cursor])
+
+						(if (:or? (:eq? byte 10u8) (:eq? byte 13u8))
+							(@doc "Leave the line break for the whitespace check.")
+							(then (return cursor)))
+
+						(:set cursor cursor.inc)))
+
+				(return cursor)))
+
+		(fn block_comment_end (params (source &[]u8) (start u32)) (returns (optional u32))
+			(@doc "Find the byte after the first block-comment closer, with absence for an unterminated comment.")
+			(body
+				(let-mut cursor start)
+
+				(while (:and? (:lt? cursor source.len) (:lt? 1u32 (:sub source.len cursor)))
+					(@doc "A closer needs room for both bytes.")
+					(body
+						(if (:and? (:eq? source[cursor] 42u8) (:eq? source[cursor.inc] 47u8))
+							(@doc "The first star followed by slash terminates the comment.")
+							(then (return (optional:some (:add cursor 2u32)))))
+
+						(:set cursor cursor.inc)))
+
+				(return (optional:none u32))))
+
+		(fn json_skip_trivia (params (source &[]u8) (start u32)) (returns JsonToken)
+			(@doc "Skip JSONC whitespace and comments for framing and counting.")
+			(body
+				(return (call skip_trivia JsonSyntax:Comments &source start))))
+
+		(fn skip_trivia (params (syntax JsonSyntax) (source &[]u8) (start u32)) (returns JsonToken)
+			(@doc "Advance through JSON whitespace and both JSONC comment forms.")
+			(body
+				(let-mut cursor start)
+				(let length source.len)
+
+				(while (:lt? cursor length)
+					(@doc "Stop at the first significant byte or retain an unterminated comment's span.")
+					(body
+						(let byte source[cursor])
+						(let next cursor.inc)
+
+						(if (call json_whitespace byte)
+							(@doc "ASCII whitespace advances one byte. Only slash can introduce a comment.")
+							(then (:set cursor next))
+							(else
+								(if (:or? (:eq? syntax JsonSyntax:Strict) (:ne? byte 47u8))
+									(@doc "A slash with no comment marker is significant input.")
+									(then (return (call json_token JsonKind:NoValue start cursor))))
+
+								(let marker (call json_peek &source next))
+
+								(if (:eq? marker 47u8)
+									(@doc "A second slash begins a line comment.")
+									(then (:set cursor (call line_comment_end &source next.inc)))
+									(else
+										(if (:ne? marker 42u8)
+											(@doc "Any marker other than slash or star leaves the slash unconsumed.")
+											(then
+												(return
+													(call json_token JsonKind:NoValue start cursor))))
+
+										(let end (call block_comment_end &source next.inc))
+
+										(if end.none?
+											(@doc "An open block comment consumes the remaining view in its diagnostic.")
+											(then
+												(return
+													(call json_lex_error
+														JsonError:UnterminatedComment cursor
+														length))))
+
+										(:set cursor end.unwrap)))))))
+
+				(return (call json_token JsonKind:NoValue start cursor))))
+
+		(fn json_scan_string (params (source &[]u8) (start u32)) (returns JsonToken)
+			(@doc "Scan a JSON string and validate its decoded Unicode scalar values.")
+			(body
+				(let span (call scan_double_quoted &source start false))
+				(let end span/end)
+
+				(if span/error.gtz?
+					(@doc "Every quoted spelling error maps to a malformed JSON string.")
+					(then (return (call json_lex_error JsonError:MalformedString start end))))
+
+				(let validated (call validate_double_quoted_scalars &source start end))
+
+				(if validated/error.gtz?
+					(@doc "Use the shared validator's exact escape span for an unpaired surrogate.")
+					(then
+						(return
+							(call json_lex_error
+								JsonError:MalformedString validated/start validated/end))))
+
+				(return (call json_token JsonKind:String start end))))
+
+		(fn is_json_digit (params (byte u8)) (returns bool)
+			(@doc "Recognize a base-ten digit in the original view.")
+			(body
+				(return (:and? (:not-lt? byte 48u8) (:lt? byte 58u8)))))
+
+		(fn digit_end (params (source &[]u8) (start u32)) (returns u32)
+			(@doc "Advance past a run of decimal digits.")
+			(body
+				(let-mut cursor start)
+
+				(while (call is_json_digit (call json_peek &source cursor))
+					(@doc "The virtual byte returned at EOF cannot extend a number.")
+					(body
+						(:set cursor cursor.inc)))
+
+				(return cursor)))
+
+		(fn json_scan_number (params (source &[]u8) (start u32)) (returns JsonToken)
+			(@doc "Recognize the JSON number grammar and keep the unconverted lexeme.")
+			(body
+				(let-mut cursor start)
+
+				(if (:eq? (call json_peek &source cursor) 45u8)
+					(@doc "The integer part can have a single leading minus.")
+					(then (:set cursor cursor.inc)))
+
+				(let first (call json_peek &source cursor))
+
+				(if (:not? (call is_json_digit first))
+					(@doc "A sign alone has no integer part.")
+					(then (return (call json_error_at &source JsonError:MalformedNumber cursor))))
+
+				(if (:eq? first 48u8)
+					(@doc "Zero is the entire integer part when it starts with zero.")
+					(then
+						(:set cursor cursor.inc)
+
+						(if (call is_json_digit (call json_peek &source cursor))
+							(@doc "A second consecutive digit would be a forbidden leading zero.")
+							(then
+								(return
+									(call json_error_at &source JsonError:MalformedNumber cursor)))))
+					(else (:set cursor (call digit_end &source cursor))))
+
+				(if (:eq? (call json_peek &source cursor) 46u8)
+					(@doc "A decimal point requires at least one fraction digit.")
+					(then
+						(let first_digit cursor.inc)
+						(:set cursor (call digit_end &source first_digit))
+
+						(if (:eq? cursor first_digit)
+							(@doc "Point to the position that should hold a fraction digit.")
+							(then
+								(return
+									(call json_error_at &source JsonError:MalformedNumber cursor))))))
+
+				(let marker (call json_peek &source cursor))
+
+				(if (:or? (:eq? marker 101u8) (:eq? marker 69u8))
+					(@doc "An exponent starts with e or E and may include a sign.")
+					(then
+						(:set cursor cursor.inc)
+						(let sign (call json_peek &source cursor))
+
+						(if (:or? (:eq? sign 43u8) (:eq? sign 45u8))
+							(@doc "Both positive and negative exponent signs are allowed.")
+							(then (:set cursor cursor.inc)))
+
+						(let exponent_start cursor)
+						(:set cursor (call digit_end &source cursor))
+
+						(if (:eq? cursor exponent_start)
+							(@doc "The exponent needs at least one digit after its marker or sign.")
+							(then
+								(return
+									(call json_error_at &source JsonError:MalformedNumber cursor))))))
+
+				(return (call json_token JsonKind:Number start cursor))))
+
+		(fn json_literal (params (source &[]u8) (start u32) (kind JsonKind) (keyword &[]u8)) (returns JsonToken)
+			(@doc "Check the selected keyword and report its first missing or invalid suffix byte.")
+			(body
+				(let width keyword.len)
+				(let-mut index 1u32)
+
+				(while (:lt? index width)
+					(@doc "The dispatch matched the first byte. Compare the remaining bytes in source order.")
+					(body
+						(let cursor (:add start index))
+
+						(if (:ne? (call json_peek &source cursor) keyword[index])
+							(@doc "Report a one-byte span for a mismatch and an empty span at EOF.")
+							(then
+								(return
+									(call json_error_at &source JsonError:MalformedLiteral cursor))))
+
+						(:set index index.inc)))
+
+				(return (call json_token kind start (:add start width)))))
+
+		(fn json_scan_value (params (source &[]u8) (start u32)) (returns JsonToken)
+			(@doc "Read the next value token at a significant input byte.")
+			(body
+				(let byte (call json_peek &source start))
+
+				(if (:eq? byte 123u8)
+					(@doc "An opening brace starts an object whose extent the reader completes.")
+					(then (return (call json_token JsonKind:Object start start.inc))))
+
+				(if (:eq? byte 91u8)
+					(@doc "An opening bracket starts an array whose extent the reader completes.")
+					(then (return (call json_token JsonKind:Array start start.inc))))
+
+				(if (:eq? byte 34u8)
+					(@doc "Strings must start with the JSON double-quote delimiter.")
+					(then (return (call json_scan_string &source start))))
+
+				(if (:or? (call is_json_digit byte) (:eq? byte 45u8))
+					(@doc "A digit or minus belongs to the number scanner.")
+					(then (return (call json_scan_number &source start))))
+
+				(if (:eq? byte true_keyword[0u32])
+					(@doc "The t prefix selects true.")
+					(then (return (call json_literal &source start JsonKind:True &true_keyword))))
+
+				(if (:eq? byte false_keyword[0u32])
+					(@doc "The f prefix selects false.")
+					(then (return (call json_literal &source start JsonKind:False &false_keyword))))
+
+				(if (:eq? byte null_keyword[0u32])
+					(@doc "The n prefix selects null.")
+					(then (return (call json_literal &source start JsonKind:Null &null_keyword))))
+
+				(return (call json_error_at &source JsonError:ExpectedValue start))))
+
+		(fn json_frame (params (source &[]u8) (offset u32)) (returns JsonToken)
+			(@doc "Locate the next value span, or an empty span at EOF. The reader validates the slice. InvalidOffset means offset is outside the view.")
+			(body
+				(let length source.len)
+
+				(if (:lt? length offset)
+					(@doc "Reject an offset outside the supplied byte view before attempting any lexical read.")
+					(then (return (call json_lex_error JsonError:InvalidOffset offset offset))))
+
+				(let trivia (call json_skip_trivia &source offset))
+
+				(if (:ne? trivia/error JsonError:None)
+					(@doc "An unterminated comment keeps its absolute source span.")
+					(then (return trivia)))
+
+				(let start trivia/end)
+
+				(if (:eq? start length)
+					(@doc "End of the supplied stream is a successful empty frame.")
+					(then (return (call json_token JsonKind:NoValue start start))))
+
+				(let root (call json_scan_value &source start))
+				(let kind root/kind)
+
+				(if (:or? (:ne? root/error JsonError:None) (call json_kind_is_scalar kind))
+					(@doc "An invalid root or complete scalar needs no container delimiter scan.")
+					(then (return root)))
+
+				(let-mut depth 1i32)
+				(let-mut at root/end)
+
+				(while (:and? depth.gtz? (:lt? at length))
+					(@doc "Depth counts nested delimiters outside quoted strings and comments.")
+					(body
+						(let next (call json_skip_trivia &source at))
+
+						(if (:ne? next/error JsonError:None)
+							(@doc "Trivia is shared with the parser and can contain otherwise significant delimiters.")
+							(then (return next)))
+
+						(:set at next/end)
+
+						(if (:eq? at length)
+							(@doc "An incomplete container is framed through EOF so the reader diagnoses the missing delimiter.")
+							(then (return (call json_token kind start at))))
+
+						(let byte source[at])
+
+						(if (:eq? byte 34u8)
+							(@doc "A checked quoted token may contain escapes and any delimiter without ending the frame.")
+							(then
+								(let quoted (call json_scan_string &source at))
+
+								(if (:ne? quoted/error JsonError:None)
+									(@doc "Preserve the quoted token's original invalid-escape or unterminated span.")
+									(then (return quoted)))
+
+								(:set at quoted/end))
+							(else
+								(if (:or? (:eq? byte 123u8) (:eq? byte 91u8))
+									(@doc "A nested array or object adds one delimiter level.")
+									(then (:set depth depth.inc)))
+
+								(if (:or? (:eq? byte 125u8) (:eq? byte 93u8))
+									(@doc "The parser checks delimiter pairing and member syntax inside the candidate span.")
+									(then (:set depth depth.dec)))
+
+								(:set at at.inc)))))
+
+				(return (call json_token kind start at)))))
+
+	(group
+		(@doc "Build a linked tree in caller-owned rows and decode its string spans.")
+
+		(struct JsonNode
+			(@doc "Link JSON values to their parents, siblings, and original byte spans without copying the document.")
+			(fields
+				(kind JsonKind)
+				(start u32)
+				(end u32)
+				(key_start u32)
+				(key_end u32)
+				(parent i32)
+				(first_child i32)
+				(last_child i32)
+				(next_sibling i32)
+				(key_known bool)))
+
+		(struct JsonParseResult
+			(@doc "Expose the populated JSON tree prefix or the byte span of a parse failure.")
+			(fields
+				(rows i32)
+				(error JsonError)
+				(start u32)
+				(end u32)))
+
+		(struct JsonStringResult
+			(@doc "Report decoded JSON string bytes or the original range of an invalid string.")
+			(fields
+				(written u32)
+				(error JsonError)
+				(start u32)
+				(end u32)))
+
+		(fn parse_failure (params (token JsonToken)) (returns JsonParseResult)
+			(@doc "Forward a lexical or syntax diagnostic and invalidate the output rows.")
+			(body
+				(return
+					(JsonParseResult:new
+						(rows 0i32) (error token/error) (start token/start) (end token/end)))))
+
+		(fn is_json_container (params (kind JsonKind)) (returns bool)
+			(@doc "Return true for the kinds whose rows track children and a closing delimiter.")
+			(body
+				(return (call json_kind_is_container kind))))
+
+		(fn store_value (params (nodes (mut []JsonNode)) (index i32) (value JsonToken) (parent i32) (key_start u32) (key_end u32) (key_known bool)) (returns void)
+			(@doc "Append a new value row with no children or following sibling.")
+			(body
+				(:set nodes
+					index.to-u32
+					(JsonNode:new
+						(kind value/kind) (start value/start) (end value/end) (key_start key_start)
+						(key_end key_end) (key_known key_known) (parent parent) (first_child -1i32)
+						(last_child -1i32) (next_sibling -1i32)))))
+
+		(fn update_row (params (nodes (mut []JsonNode)) (index i32) (node JsonNode) (end u32) (first i32) (last i32) (sibling i32)) (returns void)
+			(@doc "Replace the chosen span end and child or sibling links while preserving the row identity.")
+			(body
+				(:set nodes
+					index.to-u32
+					(JsonNode:new
+						(kind node/kind) (start node/start) (end end) (key_start node/key_start)
+						(key_end node/key_end) (key_known node/key_known) (parent node/parent)
+						(first_child first) (last_child last) (next_sibling sibling)))))
+
+		(fn link_child (params (nodes (mut []JsonNode)) (parent i32) (node JsonNode) (child i32)) (returns void)
+			(@doc "Link a new child to its container and to the preceding sibling when present.")
+			(body
+				(let last node/last_child)
+				(let-mut first node/first_child)
+
+				(if last.ltz?
+					(@doc "The first child has no previous sibling to update.")
+					(then (:set first child))
+					(else
+						(let previous nodes[last.to-u32])
+						(call update_row
+							(&mut nodes) last previous previous/end previous/first_child
+							previous/last_child child)))
+
+				(call update_row (&mut nodes) parent node node/end first child node/next_sibling)))
+
+		(fn parse_document (params (source &[]u8) (nodes (mut []JsonNode)) (syntax JsonSyntax)) (returns JsonParseResult)
+			(@doc "Use each open container's parent link as the parse stack, even at deep nesting.")
+			(body
+				(let invalid (call utf8_invalid_offset &source))
+
+				(if invalid.some?
+					(@doc "Anchor invalid UTF-8 at its first offending lead byte.")
+					(then
+						(return
+							(call parse_failure
+								(call json_error_at &source JsonError:InvalidUtf8 invalid.unwrap)))))
+
+				(let initial (call skip_trivia syntax &source 0u32))
+
+				(if (:ne? initial/error JsonError:None)
+					(@doc "An open comment can prevent the parser from finding the root.")
+					(then (return (call parse_failure initial))))
+
+				(let root (call json_scan_value &source initial/end))
+
+				(if (:ne? root/error JsonError:None)
+					(@doc "Reject a malformed or absent root before writing rows.")
+					(then (return (call parse_failure root))))
+
+				(let capacity nodes.len)
+
+				(if capacity.eqz?
+					(@doc "The root requires one row, even when it is scalar or empty.")
+					(then
+						(return
+							(call parse_failure
+								(call json_lex_error JsonError:RowCapacity root/start root/end)))))
+
+				(call store_value (&mut nodes) 0i32 root -1i32 0u32 0u32 false)
+				(let-mut parent -1i32)
+
+				(if (call is_json_container root/kind)
+					(@doc "A scalar root is complete after its first token.")
+					(then (:set parent 0i32)))
+
+				(let-mut cursor root/end)
+				(let-mut rows 1i32)
+
+				(while parent.not-ltz?
+					(@doc "At each iteration, the cursor is just after a container opener or its most recent complete child.")
+					(body
+						(let trivia (call skip_trivia syntax &source cursor))
+
+						(if (:ne? trivia/error JsonError:None)
+							(@doc "Retain a comment error before interpreting any punctuation.")
+							(then (return (call parse_failure trivia))))
+
+						(:set cursor trivia/end)
+						(let node nodes[parent.to-u32])
+						(let object (:eq? node/kind JsonKind:Object))
+						(let-mut close 93u8)
+
+						(if object
+							(@doc "Only an object closes with a brace.")
+							(then (:set close 125u8)))
+
+						(let-mut byte (call json_peek &source cursor))
+
+						(if (:and? (:ne? byte close) node/last_child.not-ltz?)
+							(@doc "A complete child requires either a closing delimiter or a separating comma.")
+							(then
+								(if (:ne? byte 44u8)
+									(@doc "Diagnose a missing comma at the next significant byte.")
+									(then
+										(return
+											(call parse_failure
+												(call json_error_at
+													&source JsonError:ExpectedSeparator cursor)))))
+
+								(let after (call skip_trivia syntax &source cursor.inc))
+
+								(if (:ne? after/error JsonError:None)
+									(@doc "A malformed comment after the comma keeps its original diagnostic.")
+									(then (return (call parse_failure after))))
+
+								(:set cursor after/end)
+
+								(if (:eq? syntax JsonSyntax:Trailing)
+									(@doc "With trailing commas enabled the next closer can end this container.")
+									(then (:set byte (call json_peek &source cursor))))))
+
+						(if (:eq? byte close)
+							(@doc "An immediate closer completes an empty container or follows its last child.")
+							(then
+								(:set cursor cursor.inc)
+								(call update_row
+									(&mut nodes) parent node cursor node/first_child node/last_child
+									node/next_sibling)
+								(:set parent node/parent))
+							(else
+								(let-mut key_start 0u32)
+								(let-mut key_end 0u32)
+
+								(if object
+									(@doc "A member starts with a string key followed by a colon.")
+									(then
+										(if (:ne? (call json_peek &source cursor) 34u8)
+											(@doc "A member that has not closed the object requires a quoted key.")
+											(then
+												(return
+													(call parse_failure
+														(call json_error_at
+															&source JsonError:ExpectedKey
+															cursor)))))
+
+										(let key (call json_scan_string &source cursor))
+
+										(if (:ne? key/error JsonError:None)
+											(@doc "A malformed key keeps its string diagnostic span.")
+											(then (return (call parse_failure key))))
+
+										(:set key_start key/start)
+										(:set key_end key/end)
+										(let separator (call skip_trivia syntax &source key_end))
+
+										(if (:ne? separator/error JsonError:None)
+											(@doc "Trivia between a key and colon can itself be malformed.")
+											(then (return (call parse_failure separator))))
+
+										(let colon separator/end)
+
+										(if (:ne? (call json_peek &source colon) 58u8)
+											(@doc "Only a colon separates the key from its value.")
+											(then
+												(return
+													(call parse_failure
+														(call json_error_at
+															&source JsonError:ExpectedColon
+															colon)))))
+
+										(let after (call skip_trivia syntax &source colon.inc))
+
+										(if (:ne? after/error JsonError:None)
+											(@doc "A complete key and colon still require an admitted value.")
+											(then (return (call parse_failure after))))
+
+										(:set cursor after/end)))
+
+								(let value (call json_scan_value &source cursor))
+
+								(if (:ne? value/error JsonError:None)
+									(@doc "A malformed or missing child retains the value scanner's diagnostic.")
+									(then (return (call parse_failure value))))
+
+								(if (:eq? rows capacity.to-i32)
+									(@doc "Check the next row slot before writing it or changing any links.")
+									(then
+										(return
+											(call parse_failure
+												(call json_lex_error
+													JsonError:RowCapacity value/start value/end)))))
+
+								(call store_value
+									(&mut nodes) rows value parent key_start key_end object)
+								(call link_child (&mut nodes) parent node rows)
+
+								(if (call is_json_container value/kind)
+									(@doc "An opened container becomes the new parent until its closer is consumed.")
+									(then (:set parent rows)))
+
+								(:set cursor value/end)
+								(:set rows rows.inc)))))
+
+				(let trailing (call skip_trivia syntax &source cursor))
+
+				(if (:ne? trailing/error JsonError:None)
+					(@doc "A root followed by an unterminated comment is still invalid input.")
+					(then (return (call parse_failure trailing))))
+
+				(let after trailing/end)
+
+				(if (:ne? after source.len)
+					(@doc "Only trivia may follow the single complete value.")
+					(then
+						(return
+							(call parse_failure
+								(call json_error_at &source JsonError:TrailingContent after)))))
+
+				(return
+					(JsonParseResult:new
+						(rows rows) (error JsonError:None) (start root/start) (end cursor)))))
+
+		(fn json_parse (params (source &[]u8) (nodes (mut []JsonNode))) (returns JsonParseResult)
+			(@doc "Require a single JSON document without comments or trailing commas.")
+			(body
+				(return (call parse_document &source (&mut nodes) JsonSyntax:Strict))))
+
+		(fn jsonc_parse_with_options (params (source &[]u8) (nodes (mut []JsonNode)) (trailing_commas bool)) (returns JsonParseResult)
+			(@doc "Allow comments and optionally a final comma after an item or member.")
+			(body
+				(if trailing_commas
+					(@doc "Only the extended dialect accepts a closing delimiter following a comma.")
+					(then (return (call parse_document &source (&mut nodes) JsonSyntax:Trailing))))
+
+				(return (call parse_document &source (&mut nodes) JsonSyntax:Comments))))
+
+		(fn jsonc_parse (params (source &[]u8) (nodes (mut []JsonNode))) (returns JsonParseResult)
+			(@doc "Parse JSONC comments with strict JSON separator rules.")
+			(body
+				(return (call jsonc_parse_with_options &source (&mut nodes) false))))
+
+		(fn json_decode_string (params (source &[]u8) (start u32) (end u32) (output (mut []u8))) (returns JsonStringResult)
+			(@doc "Decode a validated key or string span returned by json_parse from the same source. A short output view preserves the written UTF-8 prefix and identifies the first scalar that did not fit.")
+			(body
+				(let decoded (call decode_double_quoted &source start end (&mut output)))
+				(let-mut error JsonError:None)
+
+				(if decoded/error.gtz?
+					(@doc "A validated span can only fail decoding when its output is too short.")
+					(then (:set error JsonError:OutputCapacity)))
+
+				(return
+					(JsonStringResult:new
+						(written decoded/written) (error error) (start decoded/start)
+						(end decoded/end)))))
+
+		(fn json_value_count (params (source &[]u8)) (returns i32)
+			(@doc "Count one row per value in a valid document. The reader still checks the complete grammar.")
+			(body
+				(let length source.len)
+				(let-mut cursor 0u32)
+				(let-mut rows 0i32)
+
+				(while (:lt? cursor length)
+					(@doc "Each iteration consumes one lexical token or separator, so the count fits the input length.")
+					(body
+						(let trivia (call json_skip_trivia &source cursor))
+
+						(if (:ne? trivia/error JsonError:None)
+							(@doc "Reject malformed leading trivia before counting another value.")
+							(then (return -1i32)))
+
+						(:set cursor trivia/end)
+
+						(if (:eq? cursor length)
+							(@doc "Trailing trivia completes the row count without another token.")
+							(then (return rows)))
+
+						(let byte source[cursor])
+
+						(if
+							(:or?
+								(:eq? byte 125u8)
+								(:eq? byte 93u8)
+								(:eq? byte 44u8)
+								(:eq? byte 58u8))
+							(@doc "Closing delimiters, commas, and colons do not occupy rows.")
+							(then
+								(:set cursor cursor.inc)
+								(continue)))
+
+						(let value (call json_scan_value &source cursor))
+
+						(if (:ne? value/error JsonError:None)
+							(@doc "Reject a malformed value instead of allocating rows for an invalid token.")
+							(then (return -1i32)))
+
+						(:set cursor value/end)
+
+						(if (:eq? value/kind JsonKind:String)
+							(@doc "A string followed by a colon is a member key and shares its value's row.")
+							(then
+								(let after (call json_skip_trivia &source cursor))
+
+								(if (:ne? after/error JsonError:None)
+									(@doc "Reject malformed trivia while deciding whether a string is an object key.")
+									(then (return -1i32)))
+
+								(:set cursor after/end)
+
+								(if (:eq? (call json_peek &source cursor) 58u8)
+									(@doc "Leave the colon for the next separator step without counting the key.")
+									(then (continue)))))
+
+						(if (:eq? rows i32:MAX)
+							(@doc "The unsigned byte scan may continue beyond the signed row-identity capacity only as an explicit sizing failure.")
+							(then (return -1i32)))
+
+						(:set rows rows.inc)))
+
+				(return rows)))
+
+		(fn allocate_json_workspace (params (source &[]u8)) (returns (optional []JsonNode))
+			(@doc "Allocate exactly the measured value rows and let the caller fall back on a sizing or allocation failure.")
+			(body
+				(let rows (call json_value_count &source))
+
+				(if rows.not-gtz?
+					(@doc "Leave invalid or empty input without a workspace so the caller can use its fallback.")
+					(then (return (optional:none ([] JsonNode)))))
+
+				(return ([]JsonNode:try-alloc rows.to-u32)))))
+
+	(group
+		(@doc "Emit compact JSON with one frame per open container.")
+
+		(enum JsonWriteFrame
+			(@doc "Each open container retains its exact sequencing state. Only slots below the current depth are read, after a successful opener publishes them.")
+			(variants
+				(ArrayEmpty)
+				(ArrayNonempty)
+				(ObjectEmpty)
+				(ObjectNonempty)
+				(ObjectNeedsValue)))
+
+		(enum JsonWriteError
+			(@doc "Retain success or the exact first JSON-writing failure independently of output positions and nesting state.")
+			(variants
+				(None)
+				(OutputCapacity)
+				(NestingCapacity)
+				(InvalidSequence)
+				(InvalidUtf8)))
+
+		(struct JsonWriter
+			(@doc "Track the populated output prefix, container depth, and first error while writing JSON.")
+			(fields
+				(written u32)
+				(depth i32)
+				(error JsonWriteError)))
+
+		(fn json_writer (params) (returns JsonWriter)
+			(@doc "Start a fresh writer at byte zero with no open containers.")
+			(body
+				(return (struct:alloc JsonWriter))))
+
+		(fn writer_error (params (writer JsonWriter) (error JsonWriteError)) (returns JsonWriter)
+			(@doc "Keep the current counters when recording a failure.")
+			(body
+				(return
+					(JsonWriter:new (written writer/written) (depth writer/depth) (error error)))))
+
+		(fn writer_offset (params (writer JsonWriter) (next ByteWriter)) (returns JsonWriter)
+			(@doc "Commit an emission cursor or translate its failure to a writer error.")
+			(body
+				(match next
+					(@doc "Commit only a successful cursor and retain the actual text-writing failure category; unrelated result domains are invalid writer inputs.")
+					(case Written
+						(let position)
+						(return
+							(JsonWriter:new
+								(written position) (depth writer/depth)
+								(error JsonWriteError:None))))
+					(case OutputCapacity
+						(return (call writer_error writer JsonWriteError:OutputCapacity)))
+					(case InvalidUtf8
+						(return (call writer_error writer JsonWriteError:InvalidUtf8))))))
+
+		(fn start_value (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame))) (returns JsonWriter)
+			(@doc "A root value needs no prefix. An array value may follow a comma, and an object value must follow a key.")
+			(body
+				(if (:ne? writer/error JsonWriteError:None)
+					(@doc "A failed operation prevents all later output and stack changes.")
+					(then (return writer)))
+
+				(let depth writer/depth)
+				(let offset writer/written)
+
+				(if depth.eqz?
+					(@doc "Only one value is allowed at the root.")
+					(then
+						(if offset.eqz?
+							(@doc "A nonempty output at depth zero already contains a root value.")
+							(then (return writer)))
+
+						(return (call writer_error writer JsonWriteError:InvalidSequence))))
+
+				(let top depth.dec)
+				(let frame stack[top.to-u32])
+
+				(match frame
+					(@doc "Consume a pending object key, publish the first array value, or emit a comma for later array values; objects awaiting a key reject values.")
+					(case ObjectNeedsValue
+						(:set stack top.to-u32 JsonWriteFrame:ObjectNonempty)
+						(return writer))
+					(case ArrayEmpty
+						(:set stack top.to-u32 JsonWriteFrame:ArrayNonempty)
+						(return writer))
+					(case ArrayNonempty
+						(return
+							(call writer_offset
+								writer
+								(call json_byte (&mut output) (call written_offset offset) 44u8))))
+					(case ObjectEmpty)
+					(case ObjectNonempty))
+
+				(return (call writer_error writer JsonWriteError:InvalidSequence))))
+
+		(fn begin_container (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (opener u8) (frame JsonWriteFrame)) (returns JsonWriter)
+			(@doc "Open an object or array as the next value, retaining its exact requested initial frame only after the delimiter is written.")
+			(body
+				(let state (call start_value writer (&mut output) (&mut stack)))
+
+				(if (:ne? state/error JsonWriteError:None)
+					(@doc "A rejected value cannot open another frame.")
+					(then (return state)))
+
+				(let depth state/depth)
+
+				(if (:not-lt? depth stack.len.to-i32)
+					(@doc "The caller supplies one frame slot per open container.")
+					(then (return (call writer_error state JsonWriteError:NestingCapacity))))
+
+				(let next (call json_byte (&mut output) (call written_offset state/written) opener))
+
+				(match next
+					(@doc "Only a successfully written delimiter publishes the new nesting frame and cursor.")
+					(case Written
+						(let position)
+						(:set stack depth.to-u32 frame)
+						(return
+							(JsonWriter:new
+								(written position) (depth depth.inc) (error JsonWriteError:None))))
+					(case _ (return (call writer_offset state next))))))
+
+		(fn json_begin_object (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame))) (returns JsonWriter)
+			(@doc "Start an object in the current value position.")
+			(body
+				(return
+					(call begin_container
+						writer (&mut output) (&mut stack) 123u8 JsonWriteFrame:ObjectEmpty))))
+
+		(fn json_begin_array (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame))) (returns JsonWriter)
+			(@doc "Start an array in the current value position.")
+			(body
+				(return
+					(call begin_container
+						writer (&mut output) (&mut stack) 91u8 JsonWriteFrame:ArrayEmpty))))
+
+		(fn end_container (params (writer JsonWriter) (output (mut []u8)) (stack &[]JsonWriteFrame) (closer u8) (empty JsonWriteFrame) (nonempty JsonWriteFrame)) (returns JsonWriter)
+			(@doc "Close the requested container only when its frame allows a closing delimiter.")
+			(body
+				(if (:ne? writer/error JsonWriteError:None)
+					(@doc "Preserve the existing failure before inspecting the nesting stack.")
+					(then (return writer)))
+
+				(let depth writer/depth)
+
+				(if depth.eqz?
+					(@doc "At the root there is no opener to match.")
+					(then (return (call writer_error writer JsonWriteError:InvalidSequence))))
+
+				(let top depth.dec)
+				(let frame stack[top.to-u32])
+
+				(if (:or?.not? (:eq? frame empty) (:eq? frame nonempty))
+					(@doc "Closing a different container or leaving a key without a value is invalid.")
+					(then (return (call writer_error writer JsonWriteError:InvalidSequence))))
+
+				(let next
+					(call json_byte (&mut output) (call written_offset writer/written) closer))
+
+				(match next
+					(@doc "Only a successfully written closing delimiter removes its frame; failure retains the original depth and populated prefix.")
+					(case Written
+						(let position)
+						(return
+							(JsonWriter:new
+								(written position) (depth top) (error JsonWriteError:None))))
+					(case _ (return (call writer_offset writer next))))))
+
+		(fn json_end_object (params (writer JsonWriter) (output (mut []u8)) (stack &[]JsonWriteFrame)) (returns JsonWriter)
+			(@doc "Close the current complete object.")
+			(body
+				(return
+					(call end_container
+						writer (&mut output) &stack 125u8 JsonWriteFrame:ObjectEmpty
+						JsonWriteFrame:ObjectNonempty))))
+
+		(fn json_end_array (params (writer JsonWriter) (output (mut []u8)) (stack &[]JsonWriteFrame)) (returns JsonWriter)
+			(@doc "Close the current array.")
+			(body
+				(return
+					(call end_container
+						writer (&mut output) &stack 93u8 JsonWriteFrame:ArrayEmpty
+						JsonWriteFrame:ArrayNonempty))))
+
+		(fn json_key (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (text &[]u8)) (returns JsonWriter)
+			(@doc "Write a string key and colon in the current object and require its next value.")
+			(body
+				(if (:ne? writer/error JsonWriteError:None)
+					(@doc "Preserve the first error and avoid touching either buffer.")
+					(then (return writer)))
+
+				(let depth writer/depth)
+
+				(if depth.eqz?
+					(@doc "Keys exist only inside an object.")
+					(then (return (call writer_error writer JsonWriteError:InvalidSequence))))
+
+				(let top depth.dec)
+				(let frame stack[top.to-u32])
+
+				(if
+					(:or?.not?
+						(:eq? frame JsonWriteFrame:ObjectEmpty)
+						(:eq? frame JsonWriteFrame:ObjectNonempty))
+					(@doc "A key opens a member only before the first member or after a complete member.")
+					(then (return (call writer_error writer JsonWriteError:InvalidSequence))))
+
+				(let-mut next (call written_offset writer/written))
+
+				(if (:eq? frame JsonWriteFrame:ObjectNonempty)
+					(@doc "Only members after the first need a comma.")
+					(then (:set next (call json_byte (&mut output) next 44u8))))
+
+				(:set next (call json_quoted (&mut output) next &text))
+
+				(match next
+					(@doc "A failed key cannot advance the object into its value state.")
+					(case Written (let _))
+					(case _ (return (call writer_offset writer next))))
+
+				(:set next (call json_byte (&mut output) next 58u8))
+
+				(match next
+					(@doc "Publish the pending value state only after its complete key includes the colon.")
+					(case Written (let _) (:set stack top.to-u32 JsonWriteFrame:ObjectNeedsValue))
+					(case _))
+
+				(return (call writer_offset writer next))))
+
+		(fn json_string (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (text &[]u8)) (returns JsonWriter)
+			(@doc "Write a quoted UTF-8 string in the current value position.")
+			(body
+				(let state (call start_value writer (&mut output) (&mut stack)))
+
+				(if (:ne? state/error JsonWriteError:None)
+					(@doc "Emit the value only after its position is accepted.")
+					(then (return state)))
+
+				(return
+					(call writer_offset
+						state
+						(call json_quoted (&mut output) (call written_offset state/written) &text)))))
+
+		(fn json_i32 (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (value i32)) (returns JsonWriter)
+			(@doc "Write a signed decimal integer in the current value position.")
+			(body
+				(let state (call start_value writer (&mut output) (&mut stack)))
+
+				(if (:ne? state/error JsonWriteError:None)
+					(@doc "Emit the value only after its position is accepted.")
+					(then (return state)))
+
+				(let result (call write_decimal_i32 (&mut output) state/written value))
+
+				(if result.none?
+					(@doc "A partial decimal cannot complete a value.")
+					(then (return (call writer_error state JsonWriteError:OutputCapacity))))
+
+				(return (call writer_offset state (call written_offset result.unwrap)))))
+
+		(fn json_u32 (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (value u32)) (returns JsonWriter)
+			(@doc "Write an unsigned decimal integer in the current value position.")
+			(body
+				(let state (call start_value writer (&mut output) (&mut stack)))
+
+				(if (:ne? state/error JsonWriteError:None)
+					(@doc "Emit the value only after its position is accepted.")
+					(then (return state)))
+
+				(let result (call write_decimal_u32 (&mut output) state/written value))
+
+				(if result.none?
+					(@doc "A partial decimal cannot complete a value.")
+					(then (return (call writer_error state JsonWriteError:OutputCapacity))))
+
+				(return (call writer_offset state (call written_offset result.unwrap)))))
+
+		(fn write_keyword_value (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (keyword &[]u8)) (returns JsonWriter)
+			(@doc "Emit the keyword after accepting its value position.")
+			(body
+				(let state (call start_value writer (&mut output) (&mut stack)))
+
+				(if (:ne? state/error JsonWriteError:None)
+					(@doc "A rejected value position leaves the output untouched.")
+					(then (return state)))
+
+				(return
+					(call writer_offset
+						state
+						(call json_keyword
+							(&mut output) (call written_offset state/written) &keyword)))))
+
+		(fn json_bool (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame)) (value bool)) (returns JsonWriter)
+			(@doc "Write true or false in the current value position.")
+			(body
+				(if value
+					(@doc "Select the true keyword when the input is true.")
+					(then
+						(return
+							(call write_keyword_value
+								writer (&mut output) (&mut stack) &true_keyword))))
+
+				(return (call write_keyword_value writer (&mut output) (&mut stack) &false_keyword))))
+
+		(fn json_null (params (writer JsonWriter) (output (mut []u8)) (stack (mut []JsonWriteFrame))) (returns JsonWriter)
+			(@doc "Write null in the current value position.")
+			(body
+				(return (call write_keyword_value writer (&mut output) (&mut stack) &null_keyword))))
+
+		(fn json_finish (params (writer JsonWriter)) (returns JsonWriter)
+			(@doc "Require exactly one complete value and return its written length or the first error.")
+			(body
+				(if (:ne? writer/error JsonWriteError:None)
+					(@doc "A previous failure takes precedence over an incomplete document.")
+					(then (return writer)))
+
+				(if (:or? writer/written.eqz? writer/depth.nez?)
+					(@doc "Success requires some output and no remaining open containers.")
+					(then (return (call writer_error writer JsonWriteError:InvalidSequence))))
+
+				(return writer))))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../test/assert/core.wove" (only assert))
+
+		(let document `{"a":[-1.0e2,"\u0062"]}`)
+
+		(fn tree (params) (returns void)
+			(@pragma (test))
+			(body
+				(let source &document)
+				(let-mut rows ([]JsonNode:alloc 4u32))
+				(let result (call json_parse &source (&mut rows)))
+				(call assert
+					(:and? (:eq? result/error JsonError:None) (:eq? result/rows 4i32))
+					"Exact row capacity")
+				(call assert
+					(:and?
+						rows[1u32]/key_known
+						(:eq? rows[1u32]/first_child 2i32)
+						(:eq? rows[2u32]/next_sibling 3i32))
+					"Object and array links")
+				(call assert
+					(:and? (:eq? rows[2u32]/start 6u32) (:eq? rows[2u32]/end 12u32))
+					"Number spelling retained")
+				(let-mut dest ([]u8{1}:repeat 0u8))
+				(let decoded
+					(call json_decode_string &source rows[3u32]/start rows[3u32]/end (&mut dest)))
+				(call assert
+					(:and? (:eq? decoded/error JsonError:None) (:eq? dest[0u32] 98u8))
+					"Decode string span")))
+
+		(fn dialects (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut rows ([]JsonNode:alloc 2u32))
+				(let strict (call json_parse "[/*comment*/1]" (&mut rows)))
+				(call assert (:ne? strict/error JsonError:None) "No comments inside strict arrays")
+				(let comment (call jsonc_parse "[/*comment*/1]" (&mut rows)))
+				(call assert (:eq? comment/error JsonError:None) "JSONC comments")
+				(let comma (call jsonc_parse "[1,]" (&mut rows)))
+				(call assert
+					(:ne? comma/error JsonError:None) "Trailing comma requires explicit opt-in")
+				(let both (call jsonc_parse_with_options "[1,/*end*/]" (&mut rows) true))
+				(call assert (:eq? both/error JsonError:None) "Extended JSONC")))
+
+		(fn rejection (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut rows ([]JsonNode:alloc 1u32))
+				(let truncated (call json_parse "[1]" (&mut rows)))
+				(call assert (:eq? truncated/error JsonError:RowCapacity) "Row capacity")
+				(let missing (call json_parse `{"a" 0}` (&mut rows)))
+				(call assert
+					(:and? (:eq? missing/error JsonError:ExpectedColon) (:eq? missing/start 5u32))
+					"Missing colon at value")
+				(let number (call json_parse "1e+" (&mut rows)))
+				(call assert
+					(:eq? number/error JsonError:MalformedNumber) "Exponent requires digits")))
+
+		(fn local_frames (params) (returns void)
+			(@pragma (test))
+			(body
+				(let stream ([]u8{5}:new 49u8 32u8 34u8 128u8 34u8))
+				(let first (call json_frame &stream 0u32))
+				(call assert
+					(:and? (:eq? first/error JsonError:None) (:eq? first/end 1u32))
+					"Later malformed text leaves the first frame intact")
+				(let second (call json_frame &stream first/end))
+				(call assert
+					(:and?
+						(:eq? second/error JsonError:MalformedString)
+						(:eq? second/start 3u32)
+						(:eq? second/end 4u32))
+					"Reject standalone continuation at its lead")
+				(let view &stream)
+				(let rows (call allocate_json_workspace &view[2u32..5u32]))
+				(call assert rows.none? "Malformed string cannot size a workspace")
+				(let cut ([]u8{4}:new 34u8 226u8 128u8 34u8))
+				(let invalid (call json_frame &cut 0u32))
+				(call assert
+					(:and? (:eq? invalid/error JsonError:MalformedString) (:eq? invalid/start 1u32))
+					"A truncated scalar stops at the closing quote")))
+
+		(fn emission (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut stack ([]JsonWriteFrame:alloc 1u32))
+				(let-mut output ([]u8{4}:repeat 0u8))
+				(let open (call json_begin_array (call json_writer) (&mut output) (&mut stack)))
+				(let item (call json_i32 open (&mut output) (&mut stack) -1i32))
+				(let done (call json_finish (call json_end_array item (&mut output) &stack)))
+				(call assert
+					(:and?
+						(:eq? done/error JsonWriteError:None)
+						(:eq? done/written 4u32)
+						(:eq? output[0u32] 91u8)
+						(:eq? output[1u32] 45u8)
+						(:eq? output[2u32] 49u8)
+						(:eq? output[3u32] 93u8))
+					"Exact output [-1]")
+				(let short
+					(call json_finish
+						(call json_bool (call json_writer) (&mut output) (&mut stack) false)))
+				(call assert
+					(:eq? short/error JsonWriteError:OutputCapacity)
+					"Finish preserves first failure")))))

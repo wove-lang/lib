@@ -30,6 +30,7 @@ test: build/wovec
 	build/wovec test hashing/sha256/sha256.wove
 	build/wovec test text/utf8/utf8.wove
 	build/wovec test text/escape/escape.wove
+	build/wovec test json/json.wove
 
 nightly build/wovec:
 	sh .github/tools/nightly.sh
