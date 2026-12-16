@@ -1,0 +1,10 @@
+(module key
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Equal keys must have equal hashes. Keep both operations stable for the lifetime of a collection.")
+
+	(trait Hash
+		(fn hash (params (self Self)) (returns u32)))
+
+	(trait Equals
+		(fn equals (params (self Self) (other Self)) (returns bool))))
