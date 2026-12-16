@@ -1,0 +1,169 @@
+(module hash_index
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Index caller-owned records by a 32-bit hash. Callers compare candidate records for equality.")
+
+	(struct HashEntry
+		(@doc "One-based links reserve zero for the end of a chain and leave every record ID available.")
+		(fields
+			(hash u32)
+			(record u32)
+			(next u32)))
+
+	(struct HashIndex
+		(@doc "Bucket heads point into the append-only entry array.")
+		(fields
+			(heads []u32)
+			(entries []HashEntry)))
+
+	(struct HashCandidates
+		(@doc "Advance through one bucket, skipping unrelated hashes without borrowing the records.")
+		(fields
+			(hash u32)
+			(link u32)))
+
+	(fn hash_index (params) (returns HashIndex)
+		(@doc "Delay allocating buckets until the first insertion.")
+		(body
+			(return (HashIndex:new (heads ([]u32:alloc 0u32)) (entries ([]HashEntry:alloc 0u32))))))
+
+	(fn bucket (params (hash u32) (capacity u32)) (returns u32)
+		(@doc "Fold high bits into the low bits selected by the power-of-two bucket count.")
+		(body
+			(return (:and (:xor hash (:shr hash 16i32)) capacity.dec))))
+
+	(fn grow (params (entries (mut []HashEntry)) (capacity u32)) (returns []u32)
+		(@doc "Rebuild oldest first so the newest matching record remains first after growth.")
+		(body
+			(let-mut heads ([]u32:alloc capacity))
+
+			(for (let i) (range 0u32 entries.len)
+				(@doc "Every previous head has already been linked into its new bucket.")
+				(body
+					(let-mut entry entries[i])
+					(:set entry/next (call prepend (&mut heads) entry/hash i.inc))
+					(:set entries i entry)))
+
+			(return (move heads))))
+
+	(fn hash_index_len (params (index &HashIndex)) (returns u32)
+		(@doc "Count insertions including duplicate records.")
+		(body
+			(let entries &index/entries)
+			(return entries.len)))
+
+	(fn bucket_count (params (index &HashIndex)) (returns u32)
+		(@doc "Read the current bucket count before potentially replacing the array.")
+		(body
+			(let heads &index/heads)
+			(return heads.len)))
+
+	(fn prepend (params (heads (mut []u32)) (hash u32) (link u32)) (returns u32)
+		(@doc "Install a new bucket head and return the previous link.")
+		(body
+			(let slot (call bucket hash heads.len))
+			(let previous heads[slot])
+			(:set heads slot link)
+			(return previous)))
+
+	(fn hash_index_insert (params (index (mut HashIndex)) (hash u32) (record u32)) (returns void)
+		(@doc "Append one candidate, retaining duplicates. Grow when the average chain reaches one entry.")
+		(body
+			(let count (call hash_index_len &index))
+			(let capacity (call bucket_count &index))
+
+			(if (:eq? count capacity)
+				(@doc "Start small and double the bucket count at each subsequent resize.")
+				(then
+					(let size (if capacity.eqz?
+						(then 8u32)
+						(else (:mul-checked capacity 2u32))))
+					(let resized (call grow (&mut index/entries) size))
+					(:set index/heads (move resized))))
+
+			(let head (call prepend (&mut index/heads) hash count.inc))
+			(:push index/entries (HashEntry:new (hash hash) (record record) (next head)))))
+
+	(fn hash_index_candidates (params (index &HashIndex) (hash u32)) (returns HashCandidates)
+		(@doc "Start a newest-first search. Use the cursor with this index before the next insertion.")
+		(body
+			(let heads &index/heads)
+			(let first (if heads.len.eqz?
+				(then 0u32)
+				(else heads[(call bucket hash heads.len)])))
+			(return (HashCandidates:new (hash hash) (link first)))))
+
+	(fn hash_index_next (params (index &HashIndex) (cursor (mut HashCandidates))) (returns (optional u32))
+		(@doc "Return the next record with the requested full hash, or none when exhausted.")
+		(body
+			(let entries &index/entries)
+
+			(while (:gt? cursor/link 0u32)
+				(@doc "Advance before returning so each insertion is visited at most once.")
+				(body
+					(let entry entries[(:sub cursor/link 1u32)])
+					(:set cursor/link entry/next)
+					(if (:eq? entry/hash cursor/hash)
+						(then (return (optional:some entry/record))))))
+
+			(return (optional:none u32))))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert" (only assert))
+
+		(fn empty_and_exhausted_cursors_return_none (params) (returns void)
+			(@pragma (test))
+			(body
+				(let index (call hash_index))
+				(let-mut cursor (call hash_index_candidates &index 0u32))
+				(let first (call hash_index_next &index (&mut cursor)))
+				(call assert first.none? "An empty index has no candidate for hash zero")
+				(let again (call hash_index_next &index (&mut cursor)))
+				(call assert again.none? "An exhausted cursor stays exhausted")))
+
+		(fn full_hash_collisions_retain_all_record_ids (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut index (call hash_index))
+				(call hash_index_insert (&mut index) u32:MAX 0u32)
+				(call hash_index_insert (&mut index) 0u32 42u32)
+				(call hash_index_insert (&mut index) u32:MAX u32:MAX)
+				(call hash_index_insert (&mut index) u32:MAX u32:MAX)
+				(let-mut cursor (call hash_index_candidates &index u32:MAX))
+				(let first (call hash_index_next &index (&mut cursor)))
+				(call assert (:eq? first.unwrap u32:MAX) "The largest record ID is valid")
+				(let second (call hash_index_next &index (&mut cursor)))
+				(call assert (:eq? second.unwrap u32:MAX) "Duplicate insertions remain distinct")
+				(let third (call hash_index_next &index (&mut cursor)))
+				(call assert
+					third.unwrap.eqz? "Skip other hashes in the chain and retain record zero")
+				(let end (call hash_index_next &index (&mut cursor)))
+				(call assert end.none? "Only three records match the full hash")))
+
+		(fn growth_preserves_each_search_order (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut index (call hash_index))
+				(let distinct 37u32)
+				(let rounds 23u32)
+				(let count (:mul distinct rounds))
+				(for (let i) (range 0u32 count)
+					(body
+						(call hash_index_insert (&mut index) (:rem i distinct) i)))
+				(call assert
+					(:eq? (call hash_index_len &index) count)
+					"Growth preserves the insertion count")
+				(for (let hash) (range 0u32 distinct)
+					(body
+						(let-mut cursor (call hash_index_candidates &index hash))
+						(for (let i) (range 0u32 rounds)
+							(body
+								(let found (call hash_index_next &index (&mut cursor)))
+								(let expected (:add hash (:mul distinct (:sub rounds.dec i))))
+								(call assert
+									(:eq? found.unwrap expected)
+									"Growth must preserve newest-first candidate order")))
+						(let end (call hash_index_next &index (&mut cursor)))
+						(call assert end.none? "Rebuilding chains must not duplicate records")))))))
