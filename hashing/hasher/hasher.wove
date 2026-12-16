@@ -1,0 +1,10 @@
+(module hasher
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Shared incremental hashing operations with a per-algorithm digest type.")
+
+	(trait Hasher
+		(type Digest)
+		(fn init (params) (returns Self))
+		(fn update (params (self (mut Self)) (bytes (& ([] u8)))) (returns void))
+		(fn finish (params (self Self)) (returns Digest))))

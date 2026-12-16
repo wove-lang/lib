@@ -1,0 +1,267 @@
+(module sha1
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Portable byte-oriented SHA1 from FIPS 180-4. Legacy compatibility only; prefer SHA-256 for new integrity records. Messages must contain fewer than 2^64 bits.")
+
+	(use wove-file "../hasher" (only (type Hasher)))
+	(use wove-file "../sha32.wove" (only sha_load_word sha_store_word sha_store_length))
+
+	(impl Hasher Sha1
+		(type Digest ([] u8 20))
+		(fn init sha1)
+		(fn update sha1_update)
+		(fn finish sha1_finish))
+
+	(struct Sha1
+		(@doc "Keep the chaining words, partial 64-byte block and original byte count; construct with sha1.")
+		(fields
+			(words []u32{5})
+			(block []u8{64})
+			(used u32)
+			(bytes u64)))
+
+	(let sha1_iv
+		(@doc "Initial chaining words from FIPS 180-4 section 5.3.1.")
+		([]u32{5}:new 0x67452301u32 0xefcdab89u32 0x98badcfeu32 0x10325476u32 0xc3d2e1f0u32))
+
+	(let sha1_constants
+		(@doc "Round constants from FIPS 180-4 section 4.2.1; no runtime generation.")
+		([]u32{4}:new 0x5a827999u32 0x6ed9eba1u32 0x8f1bbcdcu32 0xca62c1d6u32))
+
+	(fn sha1 (params) (returns Sha1)
+		(@doc "Construct a fresh independent hashing state.")
+		(body
+			(return
+				(Sha1:new (words sha1_iv) (block ([]u8{64}:repeat 0u8)) (used 0u32) (bytes 0u64)))))
+
+	(fn sha1_block (params (state (mut []u32)) (block &[]u8)) (returns void)
+		(@doc "Compress one complete block using the FIPS 180-4 section 6.1.2 schedule and modulo-2^32 word arithmetic.")
+		(body
+			(let-mut schedule ([]u32{80}:repeat 0u32))
+			(let-mut i 0u32)
+
+			(while (:lt? i 16u32)
+				(@doc "The first sixteen schedule words are the block's big-endian words.")
+				(body
+					(:set schedule i (call sha_load_word &block (:mul i 4u32)))
+					(:set i i.inc)))
+
+			(while (:lt? i 80u32)
+				(@doc "Expand the remaining fixed-size message schedule from earlier words.")
+				(body
+					(:set schedule
+						i
+						(:rotl
+							(:xor
+								schedule[(:sub i 3u32)]
+								schedule[(:sub i 8u32)]
+								schedule[(:sub i 14u32)]
+								schedule[(:sub i 16u32)])
+							1i32))
+					(:set i i.inc)))
+
+			(let-mut a state[0u32])
+			(let-mut b state[1u32])
+			(let-mut c state[2u32])
+			(let-mut d state[3u32])
+			(let-mut e state[4u32])
+			(:set i 0u32)
+
+			(while (:lt? i 80u32)
+				(@doc "Advance all working words in the specified order for one round.")
+				(body
+					(let-mut f (:xor b c d))
+
+					(if (:lt? i 20u32)
+						(@doc "The first twenty rounds use the choose function.")
+						(then (:set f (:or (:and b c) (:and b.not d))))
+						(else
+							(if (:and? (:not-lt? i 40u32) (:lt? i 60u32))
+								(@doc "Rounds forty through fifty-nine use majority; all other rounds retain parity.")
+								(then (:set f (:or (:and b c) (:and b d) (:and c d)))))))
+
+					(let next (:add (:rotl a 5i32) f e sha1_constants[(:div i 20u32)] schedule[i]))
+					(:set e d)
+					(:set d c)
+					(:set c (:rotl b 30i32))
+					(:set b a)
+					(:set a next)
+					(:set i i.inc)))
+
+			(:set state 0u32 (:add state[0u32] a))
+			(:set state 1u32 (:add state[1u32] b))
+			(:set state 2u32 (:add state[2u32] c))
+			(:set state 3u32 (:add state[3u32] d))
+			(:set state 4u32 (:add state[4u32] e))))
+
+	(fn sha1_update (params (hash (mut Sha1)) (bytes &[]u8)) (returns void)
+		(@doc "Consume bytes in order, reading complete blocks directly and copying only the partial block; empty updates preserve state.")
+		(body
+			(:set hash/bytes (:add hash/bytes bytes.len.to-u64))
+			(let-mut i 0u32)
+
+			(if hash/used.nez?
+				(@doc "Finish a pending partial block before reading directly from the caller's view.")
+				(then
+					(while (:and? (:lt? hash/used 64u32) (:lt? i bytes.len))
+						(@doc "Copy only enough bytes to finish the pending block.")
+						(body
+							(:set hash/block hash/used bytes[i])
+							(:set hash/used hash/used.inc)
+							(:set i i.inc)))
+
+					(if (:eq? hash/used 64u32)
+						(@doc "SHA compresses an exact data block immediately; padding is a later block.")
+						(then
+							(call sha1_block (&mut hash/words) &hash/block)
+							(:set hash/used 0u32)))))
+
+			(while (:not-lt? (:sub bytes.len i) 64u32)
+				(@doc "A complete input block needs no intermediate byte-buffer copy.")
+				(body
+					(call sha1_block (&mut hash/words) &bytes[i..(:add i 64u32)])
+					(:set i (:add i 64u32))))
+
+			(while (:lt? i bytes.len)
+				(@doc "Retain the remaining bytes independently of the caller's buffer lifetime.")
+				(body
+					(:set hash/block hash/used bytes[i])
+					(:set hash/used hash/used.inc)
+					(:set i i.inc)))))
+
+	(fn sha1_finish (params (state Sha1)) (returns []u8{20})
+		(@doc "Pad and finalize a copy into 20 raw big-endian digest bytes, preserving the original state for repeated finish or later update.")
+		(body
+			(let-mut hash state)
+			(let-mut i hash/used)
+			(:set hash/block i 128u8)
+			(:set i i.inc)
+
+			(if (:lt? 56u32 i)
+				(@doc "The length field moves to a second block when the padding marker leaves fewer than eight bytes.")
+				(then
+					(while (:lt? i 64u32)
+						(@doc "Zero the rest of the first padding block.")
+						(body
+							(:set hash/block i 0u8)
+							(:set i i.inc)))
+
+					(call sha1_block (&mut hash/words) &hash/block)
+					(:set i 0u32)))
+
+			(while (:lt? i 56u32)
+				(@doc "Zeros precede the original message length in the final block.")
+				(body
+					(:set hash/block i 0u8)
+					(:set i i.inc)))
+
+			(call sha_store_length (&mut hash/block) hash/bytes)
+			(call sha1_block (&mut hash/words) &hash/block)
+			(let-mut digest ([]u8{20}:repeat 0u8))
+			(:set i 0u32)
+
+			(while (:lt? i 5u32)
+				(@doc "Serialize every chaining word in the standard digest order.")
+				(body
+					(call sha_store_word (&mut digest) (:mul i 4u32) hash/words[i])
+					(:set i i.inc)))
+
+			(return digest)))
+
+	(fn sha1_digest (params (bytes &[]u8)) (returns []u8{20})
+		(@doc "Hash one complete byte view through the incremental interface.")
+		(body
+			(let-mut hash (Sha1:init))
+			(hash.update &bytes)
+			(return hash.finish)))
+
+	(group
+		(@doc "Check full digest bytes against independent vectors from Python hashlib.")
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert" (only assert_hex))
+
+		(fn empty_and_abc (params) (returns void)
+			(@pragma (test))
+			(body
+				(let empty (call sha1_digest ""))
+				(call assert_hex
+					&empty "da39a3ee5e6b4b0d3255bfef95601890afd80709" "SHA-1 empty message")
+				(let abc (call sha1_digest "abc"))
+				(call assert_hex &abc "a9993e364706816aba3e25717850c26c9cd0d89d" "SHA-1 abc")))
+
+		(fn finish_preserves_partial_state (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut hash (Sha1:init))
+				(call sha1_update (&mut hash) "a")
+				(let prefix hash.finish)
+				(call assert_hex &prefix "86f7e437faa5a7fce15d1ddcb9eaeaea377667b8" "SHA-1 prefix")
+				(let repeated (call sha1_finish hash))
+				(call assert_hex
+					&repeated "86f7e437faa5a7fce15d1ddcb9eaeaea377667b8"
+					"A second finish must preserve the digest")
+				(call sha1_update (&mut hash) "bc")
+				(let full hash.finish)
+				(call assert_hex
+					&full "a9993e364706816aba3e25717850c26c9cd0d89d"
+					"Update after finish must extend the original input")))
+
+		(fn million_a (params) (returns void)
+			(@doc "Exercise the standard million-a vector without a million-byte allocation.")
+			(@pragma (test))
+			(body
+				(let chunk ([]u8{1000}:repeat 97u8))
+				(let-mut hash (Sha1:init))
+
+				(for (let i) (range 0u32 1000u32)
+					(@doc "Accumulate one thousand chunks across many compression blocks.")
+					(body
+						(call sha1_update (&mut hash) &chunk)))
+
+				(let result hash.finish)
+				(call assert_hex
+					&result "34aa973cd4c4daa4f61eeb2bdbad27316534016f" "SHA-1 million a")))
+
+		(fn binary_block_boundaries (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut input ([]u8{257}:repeat 0u8))
+
+				(for (let i) (range 0u32 256u32)
+					(@doc "Include every byte value and a final zero byte.")
+					(body
+						(:set input i i.to-u8)))
+
+				(let view &input)
+				(let-mut hash (Sha1:init))
+				(call sha1_update (&mut hash) &view[0u32..55u32])
+				(let at_55 hash.finish)
+				(call assert_hex
+					&at_55 "8ae2d46729cfe68ff927af5eec9c7d1b66d65ac2"
+					"SHA-1 split input at 55 bytes")
+				(call sha1_update (&mut hash) &view[55u32..56u32])
+				(let at_56 hash.finish)
+				(call assert_hex
+					&at_56 "636e2ec698dac903498e648bd2f3af641d3c88cb"
+					"SHA-1 split input at 56 bytes")
+				(call sha1_update (&mut hash) &view[56u32..64u32])
+				(call sha1_update (&mut hash) "")
+				(let at_64 hash.finish)
+				(call assert_hex
+					&at_64 "c6138d514ffa2135bfce0ed0b8fac65669917ec7"
+					"SHA-1 split input at 64 bytes")
+				(call sha1_update (&mut hash) &view[64u32..65u32])
+				(let at_65 hash.finish)
+				(call assert_hex
+					&at_65 "69bd728ad6e13cd76ff19751fde427b00e395746"
+					"SHA-1 split input at 65 bytes")
+				(call sha1_update (&mut hash) &view[65u32..257u32])
+				(let at_257 hash.finish)
+				(call assert_hex
+					&at_257 "89d6d7a79dfc4c2588e5ba3726d163faa67c4249"
+					"SHA-1 split input at 257 bytes")
+				(let direct (call sha1_digest &view))
+				(call assert_hex
+					&direct "89d6d7a79dfc4c2588e5ba3726d163faa67c4249"
+					"SHA-1 multi-block input in one update")))))

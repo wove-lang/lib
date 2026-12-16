@@ -1,0 +1,146 @@
+(module fnv1a
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc `Compute standard 32-bit FNV-1a over bytes, spans, and words.
+
+	Start with fnv1a_seed or resume from a previous state. The caller
+	supplies separators and chooses component order.`)
+
+	(use wove-file "../hasher" (only (type Hasher)))
+
+	(impl Hasher Fnv1a
+		(type Digest u32)
+		(fn init fnv1a)
+		(fn update fnv1a_update)
+		(fn finish fnv1a_finish))
+
+	(struct Fnv1a
+		(@doc "Keep the running 32-bit FNV-1a hash.")
+		(fields
+			(value u32)))
+
+	(let fnv1a_seed 0x811c9dc5u32)
+
+	(fn fnv1a_byte (params (hash u32) (byte u8)) (returns u32)
+		(@doc "XOR the input byte and multiply by the FNV prime modulo 2^32.")
+		(body
+			(return (:mul (:xor hash byte.to-u32) 0x01000193u32))))
+
+	(fn fnv1a_span (params (hash u32) (bytes &[]u8) (start u32) (end u32)) (returns u32)
+		(@doc "Hash a half-open byte span in source order, starting from the incoming state.")
+		(body
+			(let-mut state hash)
+			(let-mut cursor start)
+
+			(while (:lt? cursor end)
+				(@doc "Hash only the supplied span. An empty span leaves the state unchanged.")
+				(body
+					(:set state (call fnv1a_byte state bytes[cursor]))
+					(:set cursor cursor.inc)))
+
+			(return state)))
+
+	(fn fnv1a_u32_le (params (hash u32) (word u32)) (returns u32)
+		(@doc "Hash all four bytes of a word in little-endian order, including zero bytes.")
+		(body
+			(let first (call fnv1a_byte hash (:and.to-u8 word 255u32)))
+			(let second (call fnv1a_byte first (:and.to-u8 (:shr word 8i32) 255u32)))
+			(let third (call fnv1a_byte second (:and.to-u8 (:shr word 16i32) 255u32)))
+			(return (call fnv1a_byte third (:shr.to-u8 word 24i32)))))
+
+	(fn fnv1a (params) (returns Fnv1a)
+		(@doc "Start a 32-bit hash at the FNV offset basis.")
+		(body
+			(return (Fnv1a:new (value fnv1a_seed)))))
+
+	(fn fnv1a_update (params (hash (mut Fnv1a)) (bytes &[]u8)) (returns void)
+		(@doc "Continue the running hash over the entire input view.")
+		(body
+			(:set hash/value (call fnv1a_span hash/value &bytes 0u32 bytes.len))))
+
+	(fn fnv1a_finish (params (state Fnv1a)) (returns u32)
+		(@doc "Read the current hash as a 32-bit integer.")
+		(body
+			(return state/value)))
+
+	(fn fnv1a_digest (params (bytes &[]u8)) (returns u32)
+		(@doc "Hash one complete byte view through the incremental interface.")
+		(body
+			(let-mut hash (Fnv1a:init))
+			(hash.update &bytes)
+			(return hash.finish)))
+
+	(group
+		(@doc "Exercise the public hash operations with known 32-bit FNV-1a vectors.")
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert" (only assert))
+
+		(fn incremental_hash_preserves_snapshots (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut hash (Fnv1a:init))
+				(call assert
+					(:eq? hash.finish fnv1a_seed) "Empty FNV-1a must return the offset basis")
+				(call fnv1a_update (&mut hash) "foo")
+				(let prefix hash.finish)
+				(call assert (:eq? prefix 0xa9f37ed7u32) "FNV-1a of foo")
+				(call fnv1a_update (&mut hash) "")
+				(call assert (:eq? hash.finish prefix) "Empty updates must preserve the state")
+				(call fnv1a_update (&mut hash) "bar")
+				(call assert
+					(:eq? hash.finish 0xbf9cf968u32) "FNV-1a of foobar after finishing foo")
+				(call assert
+					(:eq? hash.finish (call fnv1a_digest "foobar"))
+					"One-shot and split FNV-1a must agree")))
+
+		(fn byte_hashes_zero_and_high_bits (params) (returns void)
+			(@pragma (test))
+			(body
+				(let zero (call fnv1a_byte fnv1a_seed 0u8))
+				(call assert
+					(:eq? (call fnv1a_byte zero 255u8) 0xd277c7a0u32)
+					"Hashing 00 ff should yield 0xd277c7a0")))
+
+		(fn span_hashes_only_the_selected_bytes (params) (returns void)
+			(@pragma (test))
+			(body
+				(call assert
+					(:eq? (call fnv1a_span fnv1a_seed "xhelloy" 1u32 6u32) 0x4f9f2cabu32)
+					"The span [1, 6) should hash only hello")))
+
+		(fn span_resumes_from_previous_hash (params) (returns void)
+			(@pragma (test))
+			(body
+				(let prefix (call fnv1a_span fnv1a_seed "hello" 0u32 2u32))
+				(call assert
+					(:eq? (call fnv1a_span prefix "hello" 2u32 5u32) 0x4f9f2cabu32)
+					"Hashing he then llo should match hashing hello")))
+
+		(fn empty_span_preserves_state (params) (returns void)
+			(@pragma (test))
+			(body
+				(let state 0x12345678u32)
+				(call assert
+					(:eq? (call fnv1a_span state "hello" 5u32 5u32) state)
+					"An empty span should preserve the incoming state")))
+
+		(fn word_matches_little_endian_bytes (params) (returns void)
+			(@pragma (test))
+			(body
+				(let bytes ([]u8{4}:new 18u8 165u8 0u8 255u8))
+				(let state 0x12345678u32)
+				(let expected (call fnv1a_span state &bytes 0u32 4u32))
+				(call assert
+					(:eq? expected 0xd6bea464u32)
+					"Hashing 12 a5 00 ff from 0x12345678 should yield 0xd6bea464")
+				(call assert
+					(:eq? (call fnv1a_u32_le state 0xff00a512u32) expected)
+					"The word 0xff00a512 should hash as 12 a5 00 ff")))
+
+		(fn word_includes_leading_zeroes (params) (returns void)
+			(@pragma (test))
+			(body
+				(call assert
+					(:eq? (call fnv1a_u32_le fnv1a_seed 0x68u32) 0xc7700b7du32)
+					"The word 0x68 should hash as 68 00 00 00")))))
