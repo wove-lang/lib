@@ -32,3 +32,12 @@ and `write_bytes` append only complete fragments. `write_prefix` retains
 the fitting part on overflow. `advance_write` measures without a buffer.
 Match the result for `Written` (next offset), `OutputCapacity` or
 `InvalidUtf8`. The latter can come from quoted text emission.
+
+## Packed arguments
+
+Import `lib:bytes/packed`. Each argument ends in NUL, including empty
+arguments. `argument_end` returns the next terminator or the end of the view.
+`list_matches` tests exact or prefix membership. Validate argv[0] with
+`valid_program`. Pass the successful `count_arguments` result for the same
+input to `argument_vector`. The count includes argv[0] and the returned
+rows each own their bytes.

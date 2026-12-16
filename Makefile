@@ -15,6 +15,7 @@ test: build/wovec
 	build/wovec test base/base16/base16.wove
 	build/wovec test base/base62/base62.wove
 	build/wovec test bytes/bytes.wove
+	build/wovec test bytes/packed/packed.wove
 	build/wovec test bytes/writer/writer.wove
 	build/wovec test collections/capacity/capacity.wove
 	build/wovec test collections/sort/sort.wove
