@@ -1,0 +1,64 @@
+(module capacity
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Geometric growth without allocation. Keep the existing size when it already fits.")
+
+	(fn grow (params (current u32) (needed u32) (maximum u32)) (returns u32)
+		(@doc "Both arguments must fit the supplied domain. Return the exact request if doubling would leave it.")
+		(body
+			(let-mut size current)
+
+			(if (:and? size.eqz? needed.gtz?)
+				(@doc "A zero capacity must make progress on the first request.")
+				(then (:set size 1u32)))
+
+			(let half (:shr maximum 1i32))
+
+			(while (:lt? size needed)
+				(@doc "Preserve the caller's growth sequence even for non-power-of-two capacities.")
+				(body
+					(if (:gt? size half)
+						(@doc "Avoid overflowing before the comparison.")
+						(then (return needed)))
+
+					(:set size (:add size size))))
+
+			(return size)))
+
+	(fn capacity_u32 (params (current u32) (needed u32)) (returns u32)
+		(@doc "Use the entire unsigned size range.")
+		(body
+			(return (call grow current needed u32:MAX))))
+
+	(fn capacity_i32 (params (current i32) (needed i32)) (returns i32)
+		(@doc "Grow nonnegative counts within the signed index range.")
+		(body
+			(let size (call grow current.to-u32 needed.to-u32 u32:MAX-I32))
+			(return size.to-i32)))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert/core.wove" (only assert))
+
+		(fn doubling (params) (returns void)
+			(@pragma (test))
+			(body
+				(call assert (:eq? (call capacity_u32 0u32 0u32) 0u32) "No initial allocation")
+				(call assert (:eq? (call capacity_i32 0i32 5i32) 8i32) "Start from an empty table")
+				(call assert
+					(:eq? (call capacity_u32 3u32 10u32) 12u32) "Double from the current count")
+				(call assert (:eq? (call capacity_i32 9i32 3i32) 9i32) "Never shrink")))
+
+		(fn overflow_boundaries (params) (returns void)
+			(@pragma (test))
+			(body
+				(call assert
+					(:eq? (call capacity_i32 1073741824i32 i32:MAX) i32:MAX)
+					"Signed exact fallback")
+				(call assert
+					(:eq? (call capacity_u32 1073741824u32 1073741825u32) 2147483648u32)
+					"Unsigned can double above signed maximum")
+				(call assert
+					(:eq? (call capacity_u32 2147483648u32 u32:MAX) u32:MAX)
+					"Unsigned exact fallback")))))

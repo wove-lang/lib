@@ -156,3 +156,10 @@ For borrowed context or fallible comparisons, initialize a cursor with
 On error, stop before stepping. The prefix remains a permutation of the
 original values and may be partially sorted. Keep the slice unchanged
 between steps.
+
+## Capacity
+
+`lib:collections/capacity` provides `capacity_u32 current needed` and
+`capacity_i32 current needed` for nonnegative sizes. Both double from the
+current size, start an empty allocation at one and use the exact requirement
+when the next doubling would overflow. They never shrink or allocate.
