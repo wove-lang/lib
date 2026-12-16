@@ -13,5 +13,5 @@ Use `ArgSpecForm:Flag` for booleans (`--flag` or `--no-flag`), `Value`
 for `--name=value` or `--name value`, and `Positional` in row order.
 `--` ends option recognition. `ArgKind` selects Boolean, SignedInteger (i32),
 UnsignedInteger (u32) or Text. Use the original byte ranges for text.
-Only consume values on `ArgParseError:None`. Check `present` even for zero
-and false. Failure retains argument and spec indices where applicable.
+Only consume values on `ArgParseError:None`. Match each row’s `operand` on Absent, Boolean, SignedInteger, UnsignedInteger
+or Text. Zero, false and empty text all count as supplied. Failure retains argument and spec indices where applicable.
