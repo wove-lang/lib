@@ -130,3 +130,13 @@ FNV-1a digest and `bytes_equal` compares complete byte views.
 `(call bytes_get_or_insert (&mut index) &rows id)` indexes a row of a
 `[][]u8` table and returns the first equal row ID. Keep the table and
 indexed bytes stable until clear. No byte strings are copied into the index.
+
+## Integer keys
+
+Import `u32_hash` and `u32_equal` or `i32_hash` and `i32_equal` from
+`lib:collections/integer_keys` for `HashSet` and `HashMap`. The hash preserves
+the complete bit pattern, including negative signed keys.
+
+```lisp
+(call (specialize hash_set_contains u32 u32_hash u32_equal) &rows id)
+```

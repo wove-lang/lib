@@ -1,0 +1,64 @@
+(module integer_keys
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Use the full 32-bit identity as the hash. HashIndex folds the high bits when selecting a bucket.")
+
+	(fn u32_hash (params (key u32)) (returns u32)
+		(body
+			(return key)))
+
+	(fn u32_equal (params (left u32) (right u32)) (returns bool)
+		(body
+			(return (:eq? left right))))
+
+	(fn i32_hash (params (key i32)) (returns u32)
+		(body
+			(if key.ltz?
+				(@doc "Convert only the nonnegative low bits before restoring the sign bit.")
+				(then (return (:or 0x80000000u32 (:and.to-u32 key 2147483647i32)))))
+
+			(return key.to-u32)))
+
+	(fn i32_equal (params (left i32) (right i32)) (returns bool)
+		(body
+			(return (:eq? left right))))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert/core.wove" (only assert))
+		(use wove-file "../hash_set" (only hash_set hash_set_insert hash_set_contains))
+
+		(fn signed_keys (params) (returns void)
+			(@pragma (test))
+			(body
+				(call assert
+					(:eq? (call i32_hash -2147483648i32) 0x80000000u32)
+					"Minimum signed bit pattern")
+				(call assert (:eq? (call i32_hash -1i32) u32:MAX) "All bits set")
+				(let-mut rows (call (specialize hash_set i32)))
+				(let first
+					(call (specialize hash_set_insert i32 i32_hash i32_equal) (&mut rows) -1i32))
+				(let second
+					(call (specialize hash_set_insert i32 i32_hash i32_equal)
+						(&mut rows) -2147483648i32))
+				(call assert (:ne? first second) "Negative IDs remain distinct")
+				(call assert
+					(call (specialize hash_set_contains i32 i32_hash i32_equal) &rows -1i32)
+					"Negative lookup")
+				(call assert
+					(:not? (call (specialize hash_set_contains i32 i32_hash i32_equal) &rows 1i32))
+					"Sign is significant")))
+
+		(fn unsigned_keys (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut rows (call (specialize hash_set u32)))
+				(let first
+					(call (specialize hash_set_insert u32 u32_hash u32_equal) (&mut rows) u32:MAX))
+				(let again
+					(call (specialize hash_set_insert u32 u32_hash u32_equal) (&mut rows) u32:MAX))
+				(call assert (:eq? first again) "Maximum key retains its ordinal")
+				(call assert
+					(:not? (call (specialize hash_set_contains u32 u32_hash u32_equal) &rows 0u32))
+					"Zero is a separate key")))))

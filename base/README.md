@@ -46,6 +46,8 @@ allocation for up to 32 significant bytes.
 
 ## Base16
 
+`base16_digit_value` decodes one ASCII byte in either case to an `i32` from 0 to 15, returning -1 for any other byte.
+
 ```lisp
 (use wove-lib "lib:base/base16"
 	(only base16_encode base16_encode_upper base16_decode base16_matches
