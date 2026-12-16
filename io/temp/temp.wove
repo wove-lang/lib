@@ -10,8 +10,9 @@
 	(use
 		(@pragma (cfg (os "macos")))
 		c-header "<unistd.h>" (only mkdtemp))
-	(use wove-file "../../bytes/bytes.wove" (only bytes_copy))
+	(use wove-file "../../bytes/bytes.wove" (only bytes_copy bytes_ends_with))
 
+	(let template_end "XXXXXX")
 	(let temporary_key "TMPDIR")
 	(let default_root "/tmp")
 	(let relative_prefix "./")
@@ -21,6 +22,28 @@
 		(body
 			(let root_length root.len)
 			(let suffix_length suffix.len)
+
+			(if
+				(:or?
+					root_length.eqz?
+					suffix_length.eqz?
+					(:and? (:ne? root[root_length.dec] 47u8) (:ne? suffix[0u32] 47u8))
+					(:not? (call bytes_ends_with &suffix &template_end)))
+				(@doc "Require a directory boundary and a complete mkdtemp template.")
+				(then (return ([]u8:alloc 0u32))))
+
+			(for (let j) (range 0u32 root_length)
+				(@doc "Avoid truncating the root at the native boundary.")
+				(body
+					(if root[j].eqz?
+						(then (return ([]u8:alloc 0u32))))))
+
+			(for (let i) (range 0u32 suffix_length)
+				(@doc "Keep the template in a single component under the selected root.")
+				(body
+					(if (:or? suffix[i].eqz? (:and? i.gtz? (:eq? suffix[i] 47u8)))
+						(then (return ([]u8:alloc 0u32))))))
+
 			(let-mut prefix_length 0u32)
 
 			(if (:ne? root[0u32] 47u8)
@@ -72,4 +95,28 @@
 				(then (return (call create_under &default_root &suffix))))
 
 			(let root (move temporary.unwrap))
-			(return (call create_from_environment &root &suffix)))))
+			(return (call create_from_environment &root &suffix))))
+
+	(group
+		(@pragma (cfg test))
+
+		(use c-header "<unistd.h>" (only rmdir))
+		(use wove-file "../../test/assert/core.wove" (only assert assert_bytes))
+
+		(fn private_directory (params) (returns void)
+			(@pragma (test))
+			(body
+				(let path (call create_temporary_directory "/lib-test.XXXXXX"))
+				(call assert path.len.gtz? "valid directory")
+				(let removed (call rmdir &path))
+				(call assert removed.eqz? "caller can remove directory")))
+
+		(fn invalid_template (params) (returns void)
+			(@pragma (test))
+			(body
+				(let absent (call create_under "" "/test.XXXXXX"))
+				(let nested (call create_under "." "/../invalid.XXXXXX"))
+				(let nul (call create_under ".\0" "/test.XXXXXX"))
+				(call assert
+					(:and? absent.len.eqz? nested.len.eqz? nul.len.eqz?)
+					"invalid directory input")))))

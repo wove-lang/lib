@@ -31,3 +31,11 @@ The caller owns created files and must reap every positive pid even if
 closing the parent descriptors failed. Use `poll_capture_child` or
 `reap_capture_child` from `lib:io/process/child`. A ready poll consumes
 the result. Pending children still need a wait.
+
+## Temporary directories
+
+Import `lib:io/temp`. `create_temporary_directory "/prefix.XXXXXX"` uses
+TMPDIR or /tmp when unset or empty. `create_under` takes an explicit
+nonempty root and a single template component. Include the separator
+in the root or at the start of the suffix. Failure returns an empty owner.
+The caller owns the directory and removes it when finished.
