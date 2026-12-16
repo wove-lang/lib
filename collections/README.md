@@ -44,6 +44,13 @@ all insertions with the requested full hash, newest first. Duplicate IDs count
 separately in `hash_index_len`. Use a cursor with the index that created it
 and finish the search before inserting again.
 
+Use `(call hash_index)` for an unknown count. When the number of records is known,
+import `hash_index_with_capacity` and call `(call hash_index_with_capacity count)`.
+The new index is empty and can accept at least `count` insertions before
+growing. Zero is valid. The largest representable power-of-two capacity is
+2³¹ entries. Larger requests fail checked arithmetic before allocation.
+`hash_index_capacity` reports the total capacity, including occupied slots.
+
 The index is append-only. Bucket heads and entries share one allocation
 that doubles when full. Searches allocate nothing. With well-distributed hashes, insertion takes amortized
 constant time and a lookup takes expected constant time plus the number

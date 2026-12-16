@@ -31,7 +31,19 @@
 	(fn hash_index (params) (returns HashIndex)
 		(@doc "One small table serves the first eight insertions without resizing.")
 		(body
-			(return (HashIndex:new (slots ([]HashSlot:alloc 8u32)) (count 0u32)))))
+			(return (call hash_index_with_capacity 8u32))))
+
+	(fn hash_index_with_capacity (params (minimum u32)) (returns HashIndex)
+		(@doc "Reserve room for a known insertion count. Keep at least one bucket for empty lookups.")
+		(body
+			(let-mut size 1u32)
+
+			(while (:lt? size minimum)
+				(@doc "Round up for the bucket mask and reject an unrepresentable power of two before allocating.")
+				(body
+					(:set size (:mul-checked size 2u32))))
+
+			(return (HashIndex:new (slots ([]HashSlot:alloc size)) (count 0u32)))))
 
 	(fn bucket (params (hash u32) (capacity u32)) (returns u32)
 		(@doc "Fold high bits into the low bits selected by the power-of-two bucket count.")
@@ -68,8 +80,8 @@
 		(body
 			(return index/count)))
 
-	(fn capacity (params (index &HashIndex)) (returns u32)
-		(@doc "End the shared loan before replacing a full table.")
+	(fn hash_index_capacity (params (index &HashIndex)) (returns u32)
+		(@doc "Return the total insertion count that fits without growth.")
 		(body
 			(let slots &index/slots)
 			(return slots.len)))
@@ -79,7 +91,7 @@
 		(body
 			(let count index/count)
 
-			(if (:eq? count (call capacity &index))
+			(if (:eq? count (call hash_index_capacity &index))
 				(@doc "Double the combined table only when every entry is occupied.")
 				(then
 					(let resized (call grow &index/slots))
@@ -114,6 +126,42 @@
 		(@pragma (cfg test))
 
 		(use wove-file "../../test/assert" (only assert))
+
+		(fn reserved_entries_fit_before_growth (params) (returns void)
+			(@pragma (test))
+			(body
+				(let minimum 19u32)
+				(let-mut index (call hash_index_with_capacity minimum))
+				(let reserved (call hash_index_capacity &index))
+				(call assert (:gte? reserved minimum) "Reserve at least the requested entry count")
+				(call assert
+					(:eqz? (call hash_index_len &index)) "Reservation publishes no records")
+				(for (let i) (range 0u32 reserved)
+					(body
+						(call hash_index_insert (&mut index) 7u32 i)))
+				(call assert
+					(:eq? (call hash_index_capacity &index) reserved)
+					"The reserved entries fit without growth")
+				(call hash_index_insert (&mut index) 7u32 reserved)
+				(let-mut cursor (call hash_index_candidates &index 7u32))
+				(for (let i) (range 0u32 reserved.inc)
+					(body
+						(let found (call hash_index_next &index (&mut cursor)))
+						(call assert
+							(:eq? found.unwrap (:sub reserved i))
+							"Growth keeps the complete newest-first chain")))))
+
+		(fn zero_reservation_accepts_insertion (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut index (call hash_index_with_capacity 0u32))
+				(let-mut before (call hash_index_candidates &index 1u32))
+				(let absent (call hash_index_next &index (&mut before)))
+				(call assert absent.none? "A zero reservation starts empty")
+				(call hash_index_insert (&mut index) 1u32 42u32)
+				(let-mut after (call hash_index_candidates &index 1u32))
+				(let found (call hash_index_next &index (&mut after)))
+				(call assert (:eq? found.unwrap 42u32) "An empty reservation can accept records")))
 
 		(fn empty_and_exhausted_cursors_return_none (params) (returns void)
 			(@pragma (test))
