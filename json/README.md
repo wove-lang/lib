@@ -23,7 +23,7 @@ you. Always check the parse result before reading the rows.
 - `json_frame` finds a candidate value in a stream. Parse that span to
   validate its structure.
 
-On success `error` is zero. Row zero is the root. Follow `first_child`
+On success `error` is `JsonError:None`. Row zero is the root. Follow `first_child`
 and `next_sibling` until -1, using `key_known` to identify object members.
 Keep the input alive for the half-open byte spans. Numbers retain their
 original spelling. Use `json_decode_string` for quoted keys and values.
