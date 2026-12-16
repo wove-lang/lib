@@ -1,0 +1,79 @@
+(module byte_keys
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Index complete byte strings in caller-owned storage without retaining a borrow.")
+
+	(use wove-file "../../hashing/fnv1a" (only fnv1a_digest))
+	(use wove-file "../hash_index" (only (type HashIndex) hash_index_candidates hash_index_next hash_index_insert))
+
+	(fn bytes_hash (params (bytes &[]u8)) (returns u32)
+		(body
+			(return (call fnv1a_digest &bytes))))
+
+	(fn bytes_equal (params (left &[]u8) (right &[]u8)) (returns bool)
+		(body
+			(if (:ne? left.len right.len)
+				(then (return false)))
+			(for (let i byte) &left
+				(body
+					(if (:ne? byte right[i])
+						(then (return false)))))
+			(return true)))
+
+	(fn bytes_get_or_insert (params (index (mut HashIndex)) (rows &[][]u8) (id u32)) (returns u32)
+		(@doc "Return the first equal row, inserting id only on a miss. Indexed bytes must remain stable until clear.")
+		(body
+			(let key &rows[id])
+			(let hash (call bytes_hash &key))
+			(let-mut cursor (call hash_index_candidates &index hash))
+			(while true
+				(body
+					(let next (call hash_index_next &index (&mut cursor)))
+					(if next.none?
+						(then (break)))
+					(if (call bytes_equal &key &rows[next.unwrap])
+						(then (return next.unwrap)))))
+			(call hash_index_insert (&mut index) hash id)
+			(return id)))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert" (only assert))
+		(use wove-file "../hash_index" (only hash_index hash_index_len))
+
+		(fn copy_key (params (source &[]u8)) (returns []u8)
+			(body
+				(let-mut copy ([]u8:alloc source.len))
+				(for (let i byte) &source
+					(body
+						(:set copy i byte)))
+				(return (move copy))))
+
+		(fn byte_identity (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut index (call hash_index))
+				(let-mut rows ([]([] u8):alloc 4u32))
+				(:set rows 0u32 (call copy_key "hhrvgzqc"))
+				(:set rows 1u32 (call copy_key "qeurihfm"))
+				(:set rows 2u32 (call copy_key "hhrvgzqc"))
+				(:set rows 3u32 (call copy_key ""))
+				(call assert
+					(:eq? (call bytes_hash &rows[0u32]) (call bytes_hash &rows[1u32]))
+					"Fixture keys share their full hash")
+				(call assert
+					(:eq? (call bytes_get_or_insert (&mut index) &rows 0u32) 0u32)
+					"First spelling retains ordinal zero")
+				(call assert
+					(:eq? (call bytes_get_or_insert (&mut index) &rows 1u32) 1u32)
+					"Distinct spelling survives a collision")
+				(call assert
+					(:eq? (call bytes_get_or_insert (&mut index) &rows 2u32) 0u32)
+					"Repeated bytes reuse the original ordinal")
+				(call assert
+					(:eq? (call bytes_get_or_insert (&mut index) &rows 3u32) 3u32)
+					"Empty keys are valid")
+				(call assert
+					(:eq? (call hash_index_len &index) 3u32) "Repeated keys do not grow the index")
+				(call assert (:not? (call bytes_equal "a" "aa")) "Prefixes are distinct")))))

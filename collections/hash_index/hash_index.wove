@@ -122,10 +122,61 @@
 
 			(return (optional:none u32))))
 
+	(fn hash_index_clear (params (index (mut HashIndex))) (returns void)
+		(@doc "Reuse the allocation. Revisit only buckets touched by the live prefix, including heads outside that prefix.")
+		(body
+			(let slots (&mut index/slots))
+
+			(for (let i) (range 0u32 index/count)
+				(@doc "Head writes preserve every entry still needed to reconstruct a bucket.")
+				(body
+					(let id (call bucket slots[i]/entry/hash slots.len))
+					(let-mut slot slots[id])
+					(:set slot/head 0u32)
+					(:set slots id slot)))
+
+			(:set index/count 0u32)))
+
+	(fn hash_index_find (generic (type K) (fn Eq (fn-type (params K K) (returns bool)))) (params (index &HashIndex) (rows &[]K) (hash u32) (key K)) (returns (optional u32))
+		(@doc "Return the newest equal record. The caller supplies its original array and valid row IDs.")
+		(body
+			(let-mut cursor (call hash_index_candidates &index hash))
+			(while true
+				(body
+					(let candidate (call hash_index_next &index (&mut cursor)))
+					(if (optional:none? candidate)
+						(then (return (optional:none u32))))
+					(if (call Eq rows[(optional:unwrap candidate)] key)
+						(then (return candidate)))))))
+
 	(group
 		(@pragma (cfg test))
 
 		(use wove-file "../../test/assert" (only assert))
+
+		(fn same_row (params (left u32) (right u32)) (returns bool)
+			(body
+				(return (:eq? left right))))
+
+		(fn clear_sparse_buckets (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut index (call hash_index_with_capacity 64u32))
+				(let rows ([]u32{3}:new 1u32 2u32 1u32))
+				(call hash_index_insert (&mut index) 63u32 0u32)
+				(call hash_index_insert (&mut index) 63u32 2u32)
+				(call hash_index_insert (&mut index) 63u32 1u32)
+				(let match_id
+					(call (specialize hash_index_find u32 same_row) &index &rows 63u32 1u32))
+				(call assert (:eq? match_id.unwrap 2u32) "Search returns the newest exact match")
+				(call hash_index_clear (&mut index))
+				(call hash_index_clear (&mut index))
+				(let absent
+					(call (specialize hash_index_find u32 same_row) &index &rows 63u32 1u32))
+				(call assert absent.none? "A clear removes heads beyond the insertion prefix")
+				(call assert
+					(:eq? (call hash_index_capacity &index) 64u32)
+					"Clear preserves reserved capacity")))
 
 		(fn reserved_entries_fit_before_growth (params) (returns void)
 			(@pragma (test))
