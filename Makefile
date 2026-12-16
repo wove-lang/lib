@@ -4,7 +4,7 @@
 .PHONY: test nightly
 
 test: build/wovec
-	build/wovec test hashing/fnv1a.wove
+	build/wovec test hashing/fnv1a/fnv1a.wove
 
 nightly build/wovec:
 	sh .github/tools/nightly.sh
