@@ -18,3 +18,8 @@ All operations borrow their inputs. Embedded zeroes are ordinary bytes.
 - `bytes_compare` returns -1, 0 or 1 in unsigned lexicographic order.
   A proper prefix sorts first.
 - `bytes_starts_with` and `bytes_ends_with` accept an empty prefix or suffix.
+- `bytes_find source needle start` returns the optional first offset of a
+  nonempty match at or after start.
+- `bytes_copy source (&mut destination) offset` writes into reserved space
+  and returns the end offset. Supply room for the entire input.
+- `is_byte_at` and `is_three_bytes` match fixed bytes in checked ranges.

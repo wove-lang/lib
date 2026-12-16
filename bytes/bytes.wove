@@ -19,8 +19,27 @@
 			(let width (:sub end start))
 			(if (:ne? width (:sub other_end other_start))
 				(then (return false)))
-			(if width.eqz?
-				(then (return true)))
+
+			(if (:gt? width 8u32)
+				(@doc "Keep the short checked loop independent of native slice setup.")
+				(then (return (call long_span &left start end &right other_start other_end))))
+
+			(return (call compare_checked &left start &right other_start width))))
+
+	(fn compare_checked (params (left &[]u8) (start u32) (right &[]u8) (other_start u32) (width u32)) (returns bool)
+		(body
+			(let-mut index 0u32)
+			(while (:lt? index width)
+				(body
+					(if (:ne? left[(:add start index)] right[(:add other_start index)])
+						(then (return false)))
+					(:set index index.inc)))
+			(return true)))
+
+	(fn long_span (params (left &[]u8) (start u32) (end u32) (right &[]u8) (other_start u32) (other_end u32)) (returns bool)
+		(@doc "Use the native comparison only on validated, nonempty spans.")
+		(body
+			(let width (:sub end start))
 
 			(if
 				(:and?
@@ -37,13 +56,7 @@
 								(int:convert Size width))
 							0i32))))
 
-			(let-mut index 0u32)
-			(while (:lt? index width)
-				(body
-					(if (:ne? left[(:add start index)] right[(:add other_start index)])
-						(then (return false)))
-					(:set index index.inc)))
-			(return true)))
+			(return (call compare_checked &left start &right other_start width))))
 
 	(fn bytes_starts_with (params (bytes &[]u8) (prefix &[]u8)) (returns bool)
 		(body
@@ -77,10 +90,84 @@
 				(then (return 1i32)))
 			(return 0i32)))
 
+	(fn is_byte_at (params (source &[]u8) (start u32) (offset u32) (byte u8)) (returns bool)
+		(@doc "Compare one byte at a checked offset relative to a span's start.")
+		(@pragma (inline always))
+		(body
+			(return (:eq? source[(:add start offset)] byte))))
+
+	(fn is_three_bytes (params (source &[]u8) (start u32) (first u8) (second u8) (third u8)) (returns bool)
+		(@doc "Compare three consecutive bytes inside a checked span.")
+		(@pragma (inline always))
+		(body
+			(return
+				(:and?
+					(call is_byte_at &source start 0u32 first)
+					(call is_byte_at &source start 1u32 second)
+					(call is_byte_at &source start 2u32 third)))))
+
+	(fn bytes_copy (params (bytes &[]u8) (arena (mut []u8)) (offset u32)) (returns u32)
+		(@doc "Copy to reserved storage and return the checked end offset. The destination must have room for the entire input.")
+		(body
+			(let length bytes.len)
+			(let start offset)
+			(let next (:add.to-u32 start.to-u64 length.to-u64))
+			(let-mut index 0u32)
+
+			(while (:lt? index length)
+				(@doc "Preserve every source byte in its original order.")
+				(body
+					(:set arena (:add start index) bytes[index])
+					(:set index index.inc)))
+
+			(return next)))
+
+	(fn bytes_find (params (source &[]u8) (needle &[]u8) (start u32)) (returns (optional u32))
+		(@doc "Return the first complete occurrence at or after start with explicit absence when none fits.")
+		(body
+			(if (:or? needle.len.eqz? (:lt? source.len needle.len))
+				(@doc "Reject invalid starts and empty or oversized patterns before subtracting lengths.")
+				(then (return (optional:none u32))))
+
+			(let last (:sub source.len needle.len))
+			(let-mut at start)
+
+			(while (:lte? at last)
+				(@doc "Every candidate range is complete and inside the source view.")
+				(body
+					(if
+						(:and?
+							(:eq? source[at] needle[0u32])
+							(call bytes_equal_span
+								&source at (:add at needle.len) &needle 0u32 needle.len))
+						(@doc "Compare only candidates whose first byte already matches.")
+						(then (return (optional:some at))))
+
+					(:set at at.inc)))
+
+			(return (optional:none u32))))
+
 	(group
 		(@pragma (cfg test))
 
 		(use wove-file "../test/assert/core.wove" (only assert))
+
+		(fn find_and_copy (params) (returns void)
+			(@pragma (test))
+			(body
+				(let last (call bytes_find "ababa" "aba" 1u32))
+				(call assert (:eq? last.unwrap 2u32) "Overlapping final match")
+				(let missing (call bytes_find "abc" "a" u32:MAX))
+				(let empty (call bytes_find "abc" "" 0u32))
+				(call assert (:and? missing.none? empty.none?) "No invalid starts or empty matches")
+				(let-mut dest ([]u8{4}:repeat 33u8))
+				(let end (call bytes_copy "abc" (&mut dest) 1u32))
+				(call assert
+					(:and?
+						(:eq? end 4u32)
+						(call is_byte_at &dest 0u32 0u32 33u8)
+						(call is_three_bytes &dest 1u32 97u8 98u8 99u8))
+					"Copy into an exact suffix")))
 
 		(fn span_boundaries (params) (returns void)
 			(@pragma (test))
