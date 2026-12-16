@@ -9,6 +9,41 @@ Set `"paths": {"lib": "vendor/wove-lib"}` in your project's `wovec.jsonc`,
 adjusting the path to your checkout. Each directory provides its alphabet,
 encoder and decoder through one import.
 
+## Encoder
+
+Both codecs implement `Encoder`. The default operations use lowercase Base16
+and reversible Base62. Use the ordinary functions directly or bind the trait
+in the calling module for type-qualified calls.
+
+```lisp
+(use wove-lib "lib:base/encoder" (only (type Encoder)))
+(use wove-lib "lib:base/base62" (only (type Base62) base62_encode base62_encode_into))
+
+(impl Encoder Base62
+	(fn encode base62_encode)
+	(fn encode_into base62_encode_into))
+
+(fn example (params (out (mut []u8))) (returns (optional u32))
+	(body (return (Base62:encode_into "foo" (&mut out) 0u32))))
+```
+
+`encode` returns owned bytes. `encode_into` takes the input, a mutable output
+buffer and a starting byte offset. It returns the number of bytes written.
+An invalid offset or insufficient space returns none and leaves the entire
+buffer intact. Empty input fits at the end and writes zero bytes.
+
+| Format | Owned | Caller buffer |
+| --- | --- | --- |
+| Lowercase hex | `base16_encode` | `base16_encode_into` |
+| Uppercase hex | `base16_encode_upper` | `base16_encode_upper_into` |
+| Reversible Base62 | `base62_encode` | `base62_encode_into` |
+| Numeric Base62 | `base62_encode_padded` | `base62_encode_padded_into` |
+
+For numeric Base62, pass the minimum width immediately after the input.
+For example, `(call base62_encode_padded_into &digest 43u32 (&mut out) start)`
+writes exactly 43 digits for a 32-byte digest. The writer needs no heap
+allocation for up to 32 significant bytes.
+
 ## Base16
 
 ```lisp
@@ -65,7 +100,7 @@ insufficient width returns `false` and leaves the buffer intact.
 
 ## Storage and errors
 
-Byte encoders take `&[]u8` and return an owned `[]u8`. Byte decoders return
+Owned byte encoders take `&[]u8` and return an owned `[]u8`. Byte decoders return
 `(optional []u8)` and reject invalid input as a whole. Encoded lengths must
 fit in a `u32`. Base16 uses one linear pass. Base62 converts four bytes at a
 time using groups of five digits, with inline scratch space for 32-byte

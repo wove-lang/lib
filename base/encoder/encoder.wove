@@ -1,0 +1,8 @@
+(module encoder
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Encode bytes as owned text or write the same digits at an offset. Insufficient space leaves the destination unchanged.")
+
+	(trait Encoder
+		(fn encode (params (bytes (& ([] u8)))) (returns ([] u8)))
+		(fn encode_into (params (bytes (& ([] u8))) (output (mut ([] u8))) (start u32)) (returns (optional u32)))))
