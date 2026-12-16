@@ -11,4 +11,4 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 - [hashing](hashing/README.md) provides FNV-1a, BLAKE2b-256, SHA-1 and SHA-256 through a shared `Hasher` trait.
 - [json](json/README.md) parses JSON and JSONC and writes compact JSON.
 - [test](test/README.md) provides assertions for inline Wove tests.
-- [text](text/README.md) handles UTF-8 and quoted strings.
+- [text](text/README.md) handles UTF-8, display columns and quoted strings.
