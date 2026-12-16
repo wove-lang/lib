@@ -6,7 +6,8 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 # Wove library
 
 - [base](base/README.md) encodes and decodes Base16 and Base62.
-- [bytes](bytes/README.md) compares borrowed byte views and spans.
-- [collections](collections/README.md) provides hash maps, sets, record indexes and membership filters.
+- [bytes](bytes/README.md) compares, searches and copies byte views.
+- [collections](collections/README.md) provides in-place sorting, hash maps, sets, record indexes and membership filters.
 - [hashing](hashing/README.md) provides FNV-1a, BLAKE2b-256, SHA-1 and SHA-256 through a shared `Hasher` trait.
 - [test](test/README.md) provides assertions for inline Wove tests.
+- [text](text/README.md) validates UTF-8.
