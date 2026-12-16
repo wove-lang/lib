@@ -60,7 +60,7 @@
 						(:eq? kind JsonKind:Null)))))
 
 		(enum JsonError
-			(@doc "Identify the first rejected input or capacity boundary at its source span.")
+			(@doc "Identify the first rejected input or capacity boundary at its source span. The diagnostic protocol uses declaration order. Append new variants only.")
 			(variants
 				(None)
 				(InvalidUtf8)

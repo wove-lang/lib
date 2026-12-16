@@ -29,6 +29,11 @@ Keep the input alive for the half-open byte spans. Numbers retain their
 original spelling. Use `json_decode_string` for quoted keys and values.
 On failure discard the rows and use the error span in the original input.
 
+The declaration order of `JsonError` is part of the diagnostic protocol.
+Wove publishes each variant’s zero-based position as its diagnostic number.
+Append new variants at the end. Reordering, inserting or removing variants
+would change existing numbers.
+
 Start output with `json_writer`. Pass the returned state, mutable output
 bytes and a stack of `JsonWriteFrame` (one per open container) to each
 operation. For example, call `json_begin_object`, `json_key`, `json_string`
