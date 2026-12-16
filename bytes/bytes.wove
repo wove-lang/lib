@@ -1,0 +1,119 @@
+(module byte_views
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Compare borrowed byte views without allocating or interpreting their encoding.")
+
+	(use c-header "<string.h>" (only (type Size) memcmp))
+
+	(fn bytes_equal (params (left &[]u8) (right &[]u8)) (returns bool)
+		(body
+			(if (:ne? left.len right.len)
+				(then (return false)))
+			(if left.len.eqz?
+				(then (return true)))
+			(return (:eq? (call memcmp &left &right (int:convert Size left.len)) 0i32))))
+
+	(fn bytes_equal_span (params (left &[]u8) (start u32) (end u32) (right &[]u8) (other_start u32) (other_end u32)) (returns bool)
+		(@doc "Compare half-open spans. Different lengths and empty spans need no access.")
+		(body
+			(let width (:sub end start))
+			(if (:ne? width (:sub other_end other_start))
+				(then (return false)))
+			(if width.eqz?
+				(then (return true)))
+
+			(if
+				(:and?
+					(:lte? start end)
+					(:lte? end left.len)
+					(:lte? other_start other_end)
+					(:lte? other_end right.len))
+				(@doc "Only validated spans can enter the native comparison. Preserve checked reads on invalid spans.")
+				(then
+					(return
+						(:eq?
+							(call memcmp
+								&left[start..end] &right[other_start..other_end]
+								(int:convert Size width))
+							0i32))))
+
+			(let-mut index 0u32)
+			(while (:lt? index width)
+				(body
+					(if (:ne? left[(:add start index)] right[(:add other_start index)])
+						(then (return false)))
+					(:set index index.inc)))
+			(return true)))
+
+	(fn bytes_starts_with (params (bytes &[]u8) (prefix &[]u8)) (returns bool)
+		(body
+			(let width prefix.len)
+			(return (:and? (:gte? bytes.len width) (call bytes_equal &bytes[0u32..width] &prefix)))))
+
+	(fn bytes_ends_with (params (bytes &[]u8) (suffix &[]u8)) (returns bool)
+		(body
+			(if (:gt? suffix.len bytes.len)
+				(then (return false)))
+			(let start (:sub bytes.len suffix.len))
+			(let end bytes.len)
+			(return (call bytes_equal &bytes[start..end] &suffix))))
+
+	(fn bytes_compare (params (left &[]u8) (right &[]u8)) (returns i32)
+		(@doc "Return -1, 0 or 1 in unsigned lexicographic order.")
+		(body
+			(let-mut width left.len)
+			(if (:lt? right.len width)
+				(then (:set width right.len)))
+			(if width.gtz?
+				(then
+					(let difference (call memcmp &left &right (int:convert Size width)))
+					(if difference.ltz?
+						(then (return -1i32)))
+					(if difference.gtz?
+						(then (return 1i32)))))
+			(if (:lt? left.len right.len)
+				(then (return -1i32)))
+			(if (:gt? left.len right.len)
+				(then (return 1i32)))
+			(return 0i32)))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../test/assert/core.wove" (only assert))
+
+		(fn span_boundaries (params) (returns void)
+			(@pragma (test))
+			(body
+				(call assert
+					(call bytes_equal_span "abcd" 1u32 3u32 "bc" 0u32 2u32) "Independent offsets")
+				(call assert (call bytes_equal_span "ab" 2u32 2u32 "" 0u32 0u32) "Empty at end")
+				(call assert
+					(:not? (call bytes_equal_span "a" 0u32 2u32 "a" 0u32 1u32))
+					"Unequal lengths avoid reads")
+				(call assert
+					(:not? (call bytes_equal_span "a" 0u32 2u32 "b" 0u32 2u32))
+					"Mismatch before invalid tail")))
+
+		(fn affixes (params) (returns void)
+			(@pragma (test))
+			(body
+				(call assert (call bytes_starts_with "abc" "ab") "Leading bytes")
+				(call assert (call bytes_ends_with "abc" "bc") "Trailing bytes")
+				(call assert (call bytes_starts_with "abc" "") "Empty prefix")
+				(call assert (call bytes_ends_with "" "") "Empty suffix")
+				(call assert (:not? (call bytes_starts_with "a" "aa")) "Long prefix")
+				(call assert (:not? (call bytes_ends_with "a" "aa")) "Long suffix")))
+
+		(fn unsigned_order (params) (returns void)
+			(@pragma (test))
+			(body
+				(let a ([]u8{2}:new 0u8 255u8))
+				(let b ([]u8{2}:new 0u8 1u8))
+				(call assert
+					(:not? (call bytes_equal &a &b)) "Embedded zero does not terminate comparison")
+				(call assert (:eq? (call bytes_compare &a &b) 1i32) "Unsigned order")
+				(call assert (:eq? (call bytes_compare &b &a) -1i32) "Reverse order")
+				(call assert (:eq? (call bytes_compare "ab" "abc") -1i32) "Prefix sorts first")
+				(call assert (:eq? (call bytes_compare "" "") 0i32) "Both empty")
+				(call assert (:eq? (call bytes_compare "abc" "abc") 0i32) "Equal contents")))))

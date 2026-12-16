@@ -6,6 +6,7 @@
 test: build/wovec
 	build/wovec test base/base16/base16.wove
 	build/wovec test base/base62/base62.wove
+	build/wovec test bytes/bytes.wove
 	build/wovec test collections/hash_index/hash_index.wove
 	build/wovec test collections/byte_keys/byte_keys.wove
 	build/wovec test collections/hash_filter/hash_filter.wove

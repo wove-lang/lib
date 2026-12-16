@@ -3,6 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Index complete byte strings in caller-owned storage without retaining a borrow.")
 
+	(use wove-file "../../bytes" (only (as bytes_equal equal_views)))
 	(use wove-file "../../hashing/fnv1a" (only fnv1a_digest))
 	(use wove-file "../hash_index" (only (type HashIndex) hash_index_candidates hash_index_next hash_index_insert))
 
@@ -12,13 +13,7 @@
 
 	(fn bytes_equal (params (left &[]u8) (right &[]u8)) (returns bool)
 		(body
-			(if (:ne? left.len right.len)
-				(then (return false)))
-			(for (let i byte) &left
-				(body
-					(if (:ne? byte right[i])
-						(then (return false)))))
-			(return true)))
+			(return (call equal_views &left &right))))
 
 	(fn bytes_get_or_insert (params (index (mut HashIndex)) (rows &[][]u8) (id u32)) (returns u32)
 		(@doc "Return the first equal row, inserting id only on a miss. Indexed bytes must remain stable until clear.")
