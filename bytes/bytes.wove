@@ -27,13 +27,19 @@
 			(return (call compare_checked &left start &right other_start width))))
 
 	(fn compare_checked (params (left &[]u8) (start u32) (right &[]u8) (other_start u32) (width u32)) (returns bool)
+		(@doc "Call with equal span widths. Read only through the first mismatch so an invalid tail faults only if reached.")
 		(body
 			(let-mut index 0u32)
+
 			(while (:lt? index width)
+				(@doc "Compare the spans in source order without forming unchecked slices.")
 				(body
 					(if (:ne? left[(:add start index)] right[(:add other_start index)])
+						(@doc "Leave any later bytes unread after the first mismatch.")
 						(then (return false)))
+
 					(:set index index.inc)))
+
 			(return true)))
 
 	(fn long_span (params (left &[]u8) (start u32) (end u32) (right &[]u8) (other_start u32) (other_end u32)) (returns bool)
