@@ -1,0 +1,260 @@
+(module base10
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Format decimal integers into a caller-provided byte view, retaining any fitting prefix.")
+
+	(struct DecimalDigits
+		(@doc "Keep the accumulated magnitude and first significant byte position, with validity independent of the position.")
+		(fields
+			(valid bool)
+			(digits u32)
+			(magnitude u32)))
+
+	(fn invalid_digits (params) (returns DecimalDigits)
+		(@doc "Represent a span that could not be read within its decimal bound.")
+		(body
+			(return (DecimalDigits:new (valid false) (digits 0u32) (magnitude 0u32)))))
+
+	(fn read_decimal_digits (params (bytes &[]u8) (start u32) (end u32) (max_prefix u32) (max_last u32)) (returns DecimalDigits)
+		(@doc "Read bare ASCII digits. Supply the quotient and remainder of the u32 bound divided by ten. Return the first nonzero digit offset, or the last zero for an all-zero value.")
+		(body
+			(if (:or? (:not-lt? start end) (:lt? bytes.len end))
+				(@doc "The digit span needs at least one byte inside the view.")
+				(then (return (call invalid_digits))))
+
+			(if
+				(:or?
+					(:gt? max_last 9u32)
+					(:gt? max_prefix 429496729u32)
+					(:and? (:eq? max_prefix 429496729u32) (:gt? max_last 5u32)))
+				(then (return (call invalid_digits))))
+			(let-mut cursor start)
+			(let-mut magnitude 0u32)
+			(let-mut digits end.dec)
+
+			(while (:lt? cursor end)
+				(@doc "The accumulated magnitude stays within the declared bound.")
+				(body
+					(let byte bytes[cursor])
+
+					(if (:or? (:lt? byte 48u8) (:lt? 57u8 byte))
+						(@doc "The caller handles any sign before passing the digits.")
+						(then (return (call invalid_digits))))
+
+					(let digit (:sub byte.to-u32 48u32))
+
+					(if
+						(:or?
+							(:lt? max_prefix magnitude)
+							(:and? (:eq? magnitude max_prefix) (:lt? max_last digit)))
+						(@doc "Check both parts of the next base-ten step before it can overflow.")
+						(then (return (call invalid_digits))))
+
+					(if (:and? magnitude.eqz? digit.gtz?)
+						(@doc "The first nonzero digit establishes the significant spelling.")
+						(then (:set digits cursor)))
+
+					(let twice (:add magnitude magnitude))
+					(let four (:add twice twice))
+					(let eight (:add four four))
+					(:set magnitude (:add eight twice digit))
+					(:set cursor cursor.inc)))
+
+			(return (DecimalDigits:new (valid true) (digits digits) (magnitude magnitude)))))
+
+	(fn read_bounded_decimal_spelling (params (bytes &[]u8) (start u32) (end u32) (maximum &[]u8)) (returns (optional u32))
+		(@doc `Return an optional significant ASCII digit position; invalid and out-of-range spans have no position.
+
+		The caller supplies a canonical unsigned decimal bound. Keep one
+		digit for zero and check the spelling without accumulating its value.`)
+		(body
+			(if (:or? (:not-lt? start end) (:lt? bytes.len end))
+				(@doc "The digit span must be nonempty and inside the source view.")
+				(then (return (optional:none u32))))
+
+			(let-mut digits start)
+			(let last end.dec)
+
+			(while (:and? (:lt? digits last) (:eq? bytes[digits] 48u8))
+				(@doc "Skip leading zeroes, leaving one digit when the magnitude is zero.")
+				(body
+					(:set digits digits.inc)))
+
+			(let width (:sub end digits))
+			(let limit maximum.len)
+
+			(if (:lt? limit width)
+				(@doc "A normalized magnitude with more digits exceeds the bound.")
+				(then (return (optional:none u32))))
+
+			(let-mut below_limit (:lt? width limit))
+			(let-mut cursor digits)
+
+			(while (:lt? cursor end)
+				(@doc "Check every digit and compare equal-length magnitudes in lexical order.")
+				(body
+					(let digit bytes[cursor])
+
+					(if (:or? (:lt? digit 48u8) (:lt? 57u8 digit))
+						(@doc "A decimal magnitude allows only ASCII digits.")
+						(then (return (optional:none u32))))
+
+					(if below_limit.not?
+						(@doc "An equal prefix still needs to fit the maximum at this position.")
+						(then
+							(let bound maximum[(:sub cursor digits)])
+
+							(if (:lt? bound digit)
+								(@doc "Reject the first digit that exceeds an equal-length bound after an equal prefix.")
+								(then (return (optional:none u32))))
+
+							(:set below_limit (:lt? digit bound))))
+
+					(:set cursor cursor.inc)))
+
+			(return (optional:some digits))))
+
+	(fn write_decimal_u32 (params (output (mut []u8)) (offset u32) (value u32)) (returns (optional u32))
+		(body
+			(if (:gte? offset output.len)
+				(then (return (optional:none u32))))
+			(let-mut digits ([]u8{10}:repeat 0u8))
+			(let-mut count 0u32)
+			(let-mut remaining value)
+			(while true
+				(body
+					(let quotient (:div remaining 10u32))
+					(let digit (:sub remaining (:mul quotient 10u32)))
+					(:set digits count (:add.to-u8 digit 48u32))
+					(:set remaining quotient)
+					(:set count count.inc)
+					(if remaining.eqz?
+						(then (break)))))
+			(let-mut next offset)
+			(while count.gtz?
+				(body
+					(if (:gte? next output.len)
+						(then (return (optional:none u32))))
+					(:set count count.dec)
+					(:set output next digits[count])
+					(:set next next.inc)))
+			(return (optional:some next))))
+
+	(fn write_decimal_i32 (params (output (mut []u8)) (offset u32) (value i32)) (returns (optional u32))
+		(body
+			(if value.ltz?
+				(@doc "Compute the signed minimum's magnitude without negating it.")
+				(then
+					(if (:gte? offset output.len)
+						(then (return (optional:none u32))))
+					(:set output offset 45u8)
+					(let base (:sub.to-u32 -1i32 value))
+					(return (call write_decimal_u32 (&mut output) offset.inc base.inc))))
+
+			(return (call write_decimal_u32 (&mut output) offset value.to-u32))))
+
+	(fn write_decimal_u64 (params (output (mut []u8)) (offset u32) (value u64)) (returns (optional u32))
+		(body
+			(if (:gte? offset output.len)
+				(then (return (optional:none u32))))
+			(let-mut digits ([]u8{20}:repeat 0u8))
+			(let-mut count 0u32)
+			(let-mut remaining value)
+			(while true
+				(body
+					(let quotient (:div remaining 10u64))
+					(let digit (:sub remaining (:mul quotient 10u64)))
+					(:set digits count (:add.to-u8 digit 48u64))
+					(:set remaining quotient)
+					(:set count count.inc)
+					(if remaining.eqz?
+						(then (break)))))
+			(let-mut next offset)
+			(while count.gtz?
+				(body
+					(if (:gte? next output.len)
+						(then (return (optional:none u32))))
+					(:set count count.dec)
+					(:set output next digits[count])
+					(:set next next.inc)))
+			(return (optional:some next))))
+
+	(fn write_decimal_i64 (params (output (mut []u8)) (offset u32) (value i64)) (returns (optional u32))
+		(body
+			(if value.ltz?
+				(@doc "Compute the signed minimum's magnitude without negating it.")
+				(then
+					(if (:gte? offset output.len)
+						(then (return (optional:none u32))))
+					(:set output offset 45u8)
+					(let base (:sub.to-u64 -1i64 value))
+					(return (call write_decimal_u64 (&mut output) offset.inc base.inc))))
+
+			(return (call write_decimal_u64 (&mut output) offset value.to-u64))))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../bytes" (only bytes_equal))
+		(use wove-file "../../test/assert/core.wove" (only assert))
+
+		(fn bounded_digits (params) (returns void)
+			(@pragma (test))
+			(body
+				(let v (call read_decimal_digits "004294967295" 0u32 12u32 429496729u32 5u32))
+				(call assert
+					(:and? v/valid (:eq? v/digits 2u32) (:eq? v/magnitude u32:MAX))
+					"Maximum u32 with leading zeros")
+				(let over (call read_decimal_digits "4294967296" 0u32 10u32 429496729u32 5u32))
+				(call assert over/valid.not? "Overflow rejected")
+				(let zero (call read_bounded_decimal_spelling "000" 0u32 3u32 "0"))
+				(let bad (call read_bounded_decimal_spelling "00a" 0u32 3u32 "99"))
+				(let big
+					(call read_bounded_decimal_spelling
+						"18446744073709551616" 0u32 20u32 "18446744073709551615"))
+				(call assert (:eq? zero.unwrap 2u32) "Keep last zero")
+				(call assert (:and? bad.none? big.none?) "Malformed or above spelling bound")))
+
+		(fn extremes_32 (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut dest ([]u8:alloc 11u32))
+				(let end (call write_decimal_u32 (&mut dest) 1u32 u32:MAX))
+				(call assert
+					(:and?
+						(:eq? end.unwrap dest.len)
+						(call bytes_equal &dest[1u32..11u32] "4294967295"))
+					"Unsigned maximum at offset")
+				(let signed (call write_decimal_i32 (&mut dest) 0u32 i32:MIN))
+				(let used signed.unwrap)
+				(call assert (call bytes_equal &dest[0u32..used] "-2147483648") "Signed minimum")
+				(let short (call write_decimal_i32 (&mut dest) 9u32 -123i32))
+				(call assert
+					(:and? short.none? (call bytes_equal &dest[9u32..11u32] "-1"))
+					"Short output retains prefix")
+				(let zero (call write_decimal_u32 (&mut dest) 0u32 0u32))
+				(call assert
+					(:and? (:eq? zero.unwrap 1u32) (:eq? dest[0u32] 48u8)) "Zero emits one digit")))
+
+		(fn extremes_64 (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut dest ([]u8:alloc 21u32))
+				(let end (call write_decimal_u64 (&mut dest) 1u32 u64:MAX))
+				(call assert
+					(:and?
+						(:eq? end.unwrap dest.len)
+						(call bytes_equal &dest[1u32..21u32] "18446744073709551615"))
+					"Unsigned maximum at offset")
+				(let signed (call write_decimal_i64 (&mut dest) 0u32 i64:MIN))
+				(let used signed.unwrap)
+				(call assert
+					(call bytes_equal &dest[0u32..used] "-9223372036854775808") "Signed minimum")
+				(let short (call write_decimal_i64 (&mut dest) 19u32 -123i64))
+				(call assert
+					(:and? short.none? (call bytes_equal &dest[19u32..21u32] "-1"))
+					"Short output retains prefix")
+				(let zero (call write_decimal_u64 (&mut dest) 0u32 0u64))
+				(call assert
+					(:and? (:eq? zero.unwrap 1u32) (:eq? dest[0u32] 48u8))
+					"Zero emits one digit")))))
