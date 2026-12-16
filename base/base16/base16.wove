@@ -103,6 +103,14 @@
 
 			(return 16u32)))
 
+	(fn base16_digit_value (params (byte u8)) (returns i32)
+		(@doc "Decode one ASCII digit in either case. Return -1 for a non-digit.")
+		(body
+			(let value (call hex_value byte))
+			(if (:gte? value 16u32)
+				(then (return -1i32)))
+			(return value.to-i32)))
+
 	(fn base16_decode (params (text &[]u8)) (returns (optional []u8))
 		(@doc "Decode complete pairs, rejecting odd lengths, separators and non-hexadecimal digits.")
 		(body
@@ -131,6 +139,23 @@
 		(@pragma (cfg test))
 
 		(use wove-file "../../test/assert/core.wove" (only assert assert_bytes))
+
+		(fn single_digits (params) (returns void)
+			(@pragma (test))
+			(body
+				(for (let i) (range 0u32 256u32)
+					(body
+						(let-mut expected -1i32)
+						(for (let n) (range 0u32 16u32)
+							(body
+								(if
+									(:or?
+										(:eq? i.to-u8 base16_alphabet[n])
+										(:eq? i.to-u8 base16_upper[n]))
+									(then (:set expected n.to-i32)))))
+						(call assert
+							(:eq? (call base16_digit_value i.to-u8) expected)
+							"Single digits accept only the two alphabets")))))
 
 		(fn caller_buffer_preserves_surrounding_bytes (params) (returns void)
 			(@pragma (test))
