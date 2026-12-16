@@ -31,3 +31,12 @@ A short destination retains complete scalars. Error spans use byte offsets.
 `write_quoted` takes a mutable buffer, a cursor from `lib:bytes/writer` and
 the input bytes. It rejects invalid UTF-8 before writing and escapes ASCII
 controls as lowercase Unicode escapes. A short buffer retains the prefix.
+
+## Display width
+
+Import `lib:text/width`. Use `unicode_cells` for one scalar and `utf8_cells`
+at a scalar boundary in validated UTF-8. `display_column source start end initial`
+advances over a validated half-open byte span. Tabs advance to the next
+four-column stop and CR or LF resets the column. Widths follow Unicode 17
+per scalar, with ambiguous characters occupying one cell. This does not
+combine emoji sequences into grapheme clusters.
