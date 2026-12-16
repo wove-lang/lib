@@ -135,10 +135,128 @@
 					(:set output (:add target offset) source[(:add start offset)])
 					(:set offset offset.inc)))))
 
+	(fn utf8_scalar_width (params (scalar u32)) (returns u32)
+		(@doc "Return the encoded width, or zero for surrogates and values beyond Unicode.")
+		(body
+			(if (:lt? scalar 128u32)
+				(@doc "ASCII is a single byte.")
+				(then (return 1u32)))
+
+			(if (:lt? scalar 2048u32)
+				(@doc "Eleven payload bits fit in two bytes.")
+				(then (return 2u32)))
+
+			(if
+				(:or?
+					(:gt? scalar 0x10ffffu32)
+					(:and? (:gte? scalar 0xd800u32) (:lt? scalar 0xe000u32)))
+				(@doc "Reject non-scalars before writing anything.")
+				(then (return 0u32)))
+
+			(if (:lt? scalar 65536u32)
+				(@doc "The basic plane needs at most three bytes.")
+				(then (return 3u32)))
+
+			(return 4u32)))
+
+	(fn utf8_encode (params (output (mut []u8)) (start u32) (scalar u32)) (returns (optional u32))
+		(@doc "Return the next offset or leave the output unchanged when the scalar is invalid or does not fit.")
+		(body
+			(let width (call utf8_scalar_width scalar))
+
+			(if (:or? width.eqz? (:gt? start output.len) (:gt? width (:sub output.len start)))
+				(@doc "Validate the entire destination before emitting the low groups.")
+				(then (return (optional:none u32))))
+
+			(let end (:add start width))
+			(let-mut cursor end)
+			(let-mut rest scalar)
+
+			(while (:gt? cursor start.inc)
+				(@doc "Emit six payload bits per continuation, from right to left.")
+				(body
+					(:set cursor cursor.dec)
+					(:set output cursor (:or.to-u8 128u32 (:and rest 63u32)))
+					(:set rest (:shr rest 6i32))))
+
+			(if (:gt? width 1u32)
+				(@doc "A multibyte lead starts with one set bit per byte followed by a zero.")
+				(then (:set rest (:or rest (:sub 256u32 (:shr 256u32 width.to-i32))))))
+
+			(:set output start rest.to-u8)
+			(return (optional:some end))))
+
+	(fn utf8_decode (params (source &[]u8) (start u32)) (returns (optional u32))
+		(@doc "Read one complete scalar at start. Reject truncation and invalid encodings.")
+		(body
+			(if (:gte? start source.len)
+				(@doc "No lead byte is available.")
+				(then (return (optional:none u32))))
+
+			(let lead source[start])
+
+			(if (:lt? lead 128u8)
+				(@doc "ASCII needs no masking.")
+				(then (return (optional:some lead.to-u32))))
+
+			(let width (call valid_utf8_width &source start lead))
+
+			(if width.eqz?
+				(@doc "Only validated widths may select continuation bytes.")
+				(then (return (optional:none u32))))
+
+			(let-mut scalar (:and lead.to-u32 (:shr 127u32 width.to-i32)))
+			(let-mut cursor start.inc)
+			(let end (:add start width))
+
+			(while (:lt? cursor end)
+				(@doc "Accumulate six payload bits at a time.")
+				(body
+					(:set scalar (:or (:shl scalar 6i32) (:and source[cursor].to-u32 63u32)))
+					(:set cursor cursor.inc)))
+
+			(return (optional:some scalar))))
+
 	(group
 		(@pragma (cfg test))
 
 		(use wove-file "../../test/assert/core.wove" (only assert))
+
+		(fn scalar_codec (params) (returns void)
+			(@pragma (test))
+			(body
+				(let cases
+					([]u32{9}:new
+						0u32 127u32 128u32 2047u32 2048u32 0xd7ffu32 0xe000u32 65536u32
+						0x10ffffu32))
+				(let-mut dest ([]u8{5}:repeat 0u8))
+				(for (let i) (range 0u32 cases.len)
+					(body
+						(let scalar cases[i])
+						(let end (call utf8_encode (&mut dest) 1u32 scalar))
+						(let decoded (call utf8_decode &dest 1u32))
+						(call assert
+							(:and?
+								(:eq? end.unwrap (:add 1u32 (call utf8_scalar_width scalar)))
+								(:eq? decoded.unwrap scalar))
+							"Round trip at width boundaries")))
+				(let smile (call utf8_decode "😀" 0u32))
+				(call assert (:eq? smile.unwrap 0x1f600u32) "Decode a known four-byte scalar")))
+
+		(fn rejected_scalar (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut dest ([]u8{3}:repeat 33u8))
+				(let short (call utf8_encode (&mut dest) 0u32 65536u32))
+				(let invalid (call utf8_encode (&mut dest) 0u32 0xdfffu32))
+				(let beyond (call utf8_encode (&mut dest) 0u32 0x110000u32))
+				(let tail (call utf8_decode "€" 1u32))
+				(call assert
+					(:and? short.none? invalid.none? beyond.none? tail.none?)
+					"Reject non-scalars and continuation starts")
+				(call assert
+					(:and? (:eq? dest[0u32] 33u8) (:eq? dest[1u32] 33u8) (:eq? dest[2u32] 33u8))
+					"Reject without partial writes")))
 
 		(fn scalar_boundaries (params) (returns void)
 			(@pragma (test))
