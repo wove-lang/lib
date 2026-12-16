@@ -1,0 +1,29 @@
+(module assert_core
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+
+	(use c-header "<stdio.h>" (only fwrite fputc (type Size) (value stderr)))
+	(use c-header "<stdlib.h>" (only exit))
+
+	(fn assert (params (condition bool) (message &[]u8)) (returns void)
+		(@doc "On failure, write the message to stderr and exit the current test.")
+		(body
+			(if condition.not?
+				(@doc "Only failures write output. Use the byte length to preserve embedded NULs before appending a newline.")
+				(then
+					(let written
+						(call fwrite
+							&message (int:convert Size 1i32) (int:convert Size message.len.to-u64)
+							stderr))
+					(let newline (call fputc 10i32 stderr))
+					(call exit 1i32)))))
+
+	(fn assert_bytes (params (actual &[]u8) (expected &[]u8) (message &[]u8)) (returns void)
+		(@doc "Compare complete byte views, including embedded zeroes.")
+		(body
+			(call assert (:eq? actual.len expected.len) &message)
+
+			(for (let i) (range 0u32 actual.len)
+				(@doc "Stop at the first differing byte.")
+				(body
+					(call assert (:eq? actual[i] expected[i]) &message))))))

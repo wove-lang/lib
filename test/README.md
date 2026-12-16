@@ -25,7 +25,8 @@ test name and continues with the remaining tests.
 			(call assert (:eq? (:add 7u32 0u32) 7u32) "Adding zero should preserve the value"))))
 ```
 
-For binary vectors, import `assert_hex` from the same directory. It compares
+Use `assert_bytes` to compare two byte views of equal length and content,
+including embedded zeroes. For binary vectors, import `assert_hex` from the same directory. It compares
 the entire byte view to a lowercase hexadecimal string, including leading zeroes.
 
 ```lisp

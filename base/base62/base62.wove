@@ -1,0 +1,447 @@
+(module base62
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Convert big-endian byte strings and unsigned integers using 0-9, a-z, A-Z.")
+
+	(let base62_alphabet "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+
+	(let group_radix
+		(@doc "Five Base62 digits fit below 2^30, leaving room for a full 32-bit word and carry.")
+		916132832u64)
+
+	(fn base62_width (params (value u32)) (returns u32)
+		(@doc "Count significant digits, including one digit for zero.")
+		(body
+			(let-mut quotient value)
+			(let-mut width 1u32)
+
+			(while (:gte? quotient 62u32)
+				(@doc "Each division removes one digit.")
+				(body
+					(:set quotient (:div quotient 62u32))
+					(:set width width.inc)))
+
+			(return width)))
+
+	(fn write_digits (params (value u32) (output (mut []u8)) (start u32) (end u32)) (returns void)
+		(@doc "Write a pre-sized span backwards, including any leading zero digits.")
+		(body
+			(let-mut quotient value)
+			(let-mut cursor end)
+
+			(while (:gt? cursor start)
+				(@doc "Place the least significant remaining digit on the right.")
+				(body
+					(:set cursor cursor.dec)
+					(:set output cursor base62_alphabet[(:rem quotient 62u32)])
+					(:set quotient (:div quotient 62u32))))))
+
+	(fn base62_encode_u32 (params (value u32) (output (mut []u8)) (start u32) (width u32)) (returns bool)
+		(@doc "Write exactly width digits without allocating. On failure leave the buffer unchanged.")
+		(body
+			(if
+				(:or?
+					(:gt? start output.len)
+					(:gt? width (:sub output.len start))
+					(:lt? width (call base62_width value)))
+				(@doc "Check both span and significant width before the first write.")
+				(then (return false)))
+
+			(call write_digits value (&mut output) start (:add start width))
+			(return true)))
+
+	(fn digit_value (params (byte u8)) (returns u32)
+		(@doc "Return the alphabet index or 62 for a byte outside all three ASCII ranges.")
+		(body
+			(let number (:sub byte.to-u32 48u32))
+
+			(if (:lt? number 10u32)
+				(@doc "Decimal digits start at zero.")
+				(then (return number)))
+
+			(let lower (:sub byte.to-u32 97u32))
+
+			(if (:lt? lower 26u32)
+				(@doc "Lowercase letters precede uppercase letters.")
+				(then (return (:add lower 10u32))))
+
+			(let upper (:sub byte.to-u32 65u32))
+
+			(if (:lt? upper 26u32)
+				(@doc "Uppercase Z has value 61.")
+				(then (return (:add upper 36u32))))
+
+			(return 62u32)))
+
+	(fn base62_decode_u32 (params (text &[]u8)) (returns (optional u32))
+		(@doc "Read a nonempty unsigned number, rejecting invalid digits and overflow.")
+		(body
+			(if text.len.eqz?
+				(@doc "An integer requires at least one digit.")
+				(then (return (optional:none u32))))
+
+			(let-mut value 0u64)
+
+			(for (let i) (range 0u32 text.len)
+				(@doc "One multiply and add on a u32 prefix fits in u64.")
+				(body
+					(let digit (call digit_value text[i]))
+					(:set value (:add (:mul value 62u64) digit.to-u64))
+
+					(if (:or? (:gte? digit 62u32) (:gt? value 4294967295u64))
+						(@doc "Reject an invalid or overflowing prefix before continuing.")
+						(then (return (optional:none u32))))))
+
+			(return (optional:some value.to-u32))))
+
+	(fn skip_zeroes (params (input &[]u8) (zero u8)) (returns u32)
+		(@doc "Locate the first significant byte or digit before allocating conversion storage.")
+		(body
+			(let-mut start 0u32)
+
+			(while (:and? (:lt? start input.len) (:eq? input[start] zero))
+				(@doc "Leading zeroes affect representation only.")
+				(body
+					(:set start start.inc)))
+
+			(return start)))
+
+	(fn base62_encode (params (bytes &[]u8)) (returns []u8)
+		(@doc "Preserve each leading zero byte as one zero digit, including all-zero and empty inputs.")
+		(body
+			(let start (call skip_zeroes &bytes 0u8))
+			(return (call encode_magnitude &bytes[start..bytes.len] start 0u32))))
+
+	(fn base62_encode_padded (params (bytes &[]u8) (width u32)) (returns []u8)
+		(@doc "Encode a number with at least width digits. Width zero drops leading zeroes but retains one digit for zero.")
+		(body
+			(let start (call skip_zeroes &bytes 0u8))
+			(let minimum (if width.eqz?
+				(then 1u32)
+				(else width)))
+			(return (call encode_magnitude &bytes[start..bytes.len] 0u32 minimum))))
+
+	(fn encode_magnitude (params (bytes &[]u8) (prefix u32) (minimum u32)) (returns []u8)
+		(@doc "Each group holds five digits, more than 29 bits. Nine groups cover up to 32 bytes.")
+		(body
+			(if (:lte? bytes.len 32u32)
+				(@doc "Use inline scratch space for common digest and integer widths.")
+				(then
+					(let-mut groups ([]u32{9}:repeat 0u32))
+					(return (call encode_groups &bytes (&mut groups) prefix minimum))))
+
+			(let capacity (:div.to-u32 (:add (:mul bytes.len.to-u64 8u64) 28u64) 29u64))
+			(let-mut groups ([]u32:alloc capacity))
+			(return (call encode_groups &bytes (&mut groups) prefix minimum))))
+
+	(fn encode_groups (params (bytes &[]u8) (groups (mut []u32)) (prefix u32) (minimum u32)) (returns []u8)
+		(@doc "Fold four bytes at a time into little-endian groups of five Base62 digits.")
+		(body
+			(let-mut used 0u32)
+			(let-mut cursor 0u32)
+
+			(while (:lt? cursor bytes.len)
+				(@doc "Only the first chunk may contain fewer than four bytes.")
+				(body
+					(let count (:rem.inc (:sub.dec bytes.len cursor) 4u32))
+					(let-mut carry 0u64)
+
+					(for (let i) (range cursor (:add cursor count))
+						(@doc "Read the next big-endian word without host alignment assumptions.")
+						(body
+							(:set carry (:or (:shl carry 8i32) bytes[i].to-u64))))
+
+					(:set cursor (:add cursor count))
+
+					(for (let i) (range 0u32 used)
+						(@doc "The product of 62^5 and 2^32 fits in a u64.")
+						(body
+							(let value (:add (:shl groups[i].to-u64 32i32) carry))
+							(:set groups i (:rem.to-u32 value group_radix))
+							(:set carry (:div value group_radix))))
+
+					(while carry.gtz?
+						(@doc "A full word may extend the magnitude by two groups.")
+						(body
+							(:set groups used (:rem.to-u32 carry group_radix))
+							(:set used used.inc)
+							(:set carry (:div carry group_radix))))))
+
+			(let-mut size prefix)
+
+			(if used.gtz?
+				(@doc "Only the most significant group omits leading zeroes.")
+				(then
+					(:set size (:add-checked size (:mul-checked used.dec 5u32)))
+					(:set size (:add-checked size (call base62_width groups[used.dec])))))
+
+			(let length (if (:lt? size minimum)
+				(then minimum)
+				(else size)))
+			(let-mut output ([]u8:alloc length))
+			(let-mut end length)
+
+			(for (let i) (range 0u32 used)
+				(@doc "Fill complete groups from the right and let the last group supply any padding.")
+				(body
+					(let start (if (:eq? i.inc used)
+						(then 0u32)
+						(else (:sub end 5u32))))
+					(call write_digits groups[i] (&mut output) start end)
+					(:set end start)))
+
+			(if used.eqz?
+				(@doc "An all-zero magnitude has only its requested leading digits.")
+				(then (call write_digits 0u32 (&mut output) 0u32 length)))
+
+			(return (move output))))
+
+	(fn base62_decode (params (text &[]u8)) (returns (optional []u8))
+		(@doc "Restore each leading zero digit as one zero byte. Invalid digits return none.")
+		(body
+			(let start (call skip_zeroes &text 48u8))
+			(return (call decode_magnitude &text[start..text.len] start 0u32))))
+
+	(fn base62_decode_padded (params (text &[]u8) (width u32)) (returns (optional []u8))
+		(@doc "Ignore leading zero digits and pad the number to at least width bytes. Zero occupies at least one byte.")
+		(body
+			(if text.len.eqz?
+				(@doc "The numeric form requires at least one digit.")
+				(then (return (optional:none ([] u8)))))
+
+			(let start (call skip_zeroes &text 48u8))
+			(let minimum (if width.eqz?
+				(then 1u32)
+				(else width)))
+			(return (call decode_magnitude &text[start..text.len] 0u32 minimum))))
+
+	(fn decode_magnitude (params (text &[]u8) (prefix u32) (minimum u32)) (returns (optional []u8))
+		(@doc "Five Base62 digits occupy less than one 32-bit word.")
+		(body
+			(if (:lte? text.len 45u32)
+				(@doc "Keep scratch inline for encoded digests of up to 256 bits.")
+				(then
+					(let-mut words ([]u32{9}:repeat 0u32))
+					(return (call decode_words &text (&mut words) prefix minimum))))
+
+			(let-mut words ([]u32:alloc (:div.inc text.len.dec 5u32)))
+			(return (call decode_words &text (&mut words) prefix minimum))))
+
+	(fn decode_words (params (text &[]u8) (words (mut []u32)) (prefix u32) (minimum u32)) (returns (optional []u8))
+		(@doc "Accumulate groups of five digits in little-endian 32-bit words.")
+		(body
+			(let-mut used 0u32)
+			(let-mut cursor 0u32)
+
+			(while (:lt? cursor text.len)
+				(@doc "Only the first group may contain fewer than five digits.")
+				(body
+					(let count (:rem.inc (:sub.dec text.len cursor) 5u32))
+					(let-mut carry 0u64)
+
+					(for (let i) (range cursor (:add cursor count))
+						(@doc "Form a value below 62^5 before multiplying the current words.")
+						(body
+							(let digit (call digit_value text[i]))
+
+							(if (:gte? digit 62u32)
+								(@doc "Reject the whole input, even after valid groups.")
+								(then (return (optional:none ([] u8)))))
+
+							(:set carry (:add (:mul carry 62u64) digit.to-u64))))
+
+					(:set cursor (:add cursor count))
+
+					(for (let i) (range 0u32 used)
+						(@doc "Split the product into its low word and the carry to the next word.")
+						(body
+							(let value (:add (:mul words[i].to-u64 group_radix) carry))
+							(:set words i (:and.to-u32 value 0xffffffffu64))
+							(:set carry (:shr value 32i32))))
+
+					(if carry.gtz?
+						(@doc "The last carry is below 62^5 and fits in one word.")
+						(then
+							(:set words used carry.to-u32)
+							(:set used used.inc)))))
+
+			(let-mut size prefix)
+
+			(if used.gtz?
+				(@doc "Count only the significant bytes of the top word.")
+				(then
+					(:set size (:add size (:mul used.dec 4u32)))
+					(let-mut top words[used.dec])
+
+					(while top.gtz?
+						(@doc "Each shift removes a significant byte.")
+						(body
+							(:set size size.inc)
+							(:set top (:shr top 8i32))))))
+
+			(let length (if (:lt? size minimum)
+				(then minimum)
+				(else size)))
+			(let-mut output ([]u8:alloc length))
+			(let-mut end length)
+
+			(for (let i) (range 0u32 used)
+				(@doc "Write the magnitude backwards into a zero-filled big-endian buffer.")
+				(body
+					(let-mut word words[i])
+
+					(for (let j) (range 0u32 4u32)
+						(@doc "The first word in display order may be partial.")
+						(body
+							(if end.eqz?
+								(@doc "Stop once the final significant byte has filled the destination.")
+								(then (break)))
+
+							(:set end end.dec)
+							(:set output end (:and.to-u8 word 255u32))
+							(:set word (:shr word 8i32))))))
+
+			(return (optional:some (move output)))))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert" (only assert assert_bytes assert_hex))
+
+		(fn vector (params (bytes &[]u8) (digits &[]u8)) (returns void)
+			(body
+				(let encoded (call base62_encode &bytes))
+				(call assert_bytes &encoded &digits "Base62 encoding must match the vector")
+				(let result (call base62_decode &digits))
+				(call assert result.is-null.not? "Valid Base62 must decode")
+				(let decoded (move result.unwrap))
+				(call assert_bytes &decoded &bytes "Base62 decoding must recover all bytes")))
+
+		(fn byte_vectors_preserve_zeroes (params) (returns void)
+			(@pragma (test))
+			(body
+				(call vector "" "")
+				(let zeroes ([]u8{3}:repeat 0u8))
+				(call vector &zeroes "000")
+				(let leading ([]u8{3}:new 0u8 0u8 62u8))
+				(call vector &leading "0010")
+				(call vector "Hello World" "73xPuGYmWKgR29m")))
+
+		(fn numeric_encoding_controls_padding (params) (returns void)
+			(@pragma (test))
+			(body
+				(let bytes ([]u8{4}:new 0u8 0u8 0u8 62u8))
+				(let compact (call base62_encode_padded &bytes 0u32))
+				(call assert_bytes &compact "10" "Compact numbers drop all leading zero bytes")
+				(let narrow (call base62_encode_padded &bytes 1u32))
+				(call assert_bytes
+					&narrow "10" "Minimum width must never truncate significant digits")
+				(let zero ([]u8{4}:repeat 0u8))
+				(let single (call base62_encode_padded &zero 0u32))
+				(call assert_bytes &single "0" "Compact zero is one digit")
+				(let padded (call base62_encode_padded &zero 5u32))
+				(call assert_bytes &padded "00000" "Zero fills the entire requested width")
+				(let result (call base62_decode_padded "00010" 4u32))
+				(call assert result.is-null.not? "Padded digits must decode")
+				(let decoded (move result.unwrap))
+				(call assert_bytes &decoded &bytes "Restore the requested byte width")))
+
+		(fn numeric_decoding_preserves_significant_bytes (params) (returns void)
+			(@pragma (test))
+			(body
+				(let empty (call base62_decode_padded "" 0u32))
+				(call assert empty.is-null "An empty string is not a number")
+				(let zero (call base62_decode_padded "000" 0u32))
+				(let single (move zero.unwrap))
+				(call assert_hex &single "00" "Numeric zero keeps one byte")
+				(let result (call base62_decode_padded "0004GFfc4" 1u32))
+				(let bytes (move result.unwrap))
+				(call assert_hex
+					&bytes "0100000000" "A narrow width cannot truncate significant bytes")))
+
+		(fn digest_vectors_cover_inline_storage (params) (returns void)
+			(@pragma (test))
+			(body
+				(let full ([]u8{32}:repeat 255u8))
+				(call vector &full "YHJSKWDa6oz1al1yMhwzwM8llg7hJNUca2J5RoW8xP1")
+				(let-mut ascending ([]u8{32}:repeat 0u8))
+				(for (let i) (range 0u32 32u32)
+					(body
+						(:set ascending i i.to-u8)))
+				(let padded (call base62_encode_padded &ascending 43u32))
+				(call assert_bytes
+					&padded "003AuLtjc7TJLctqJ2Unu3mfAGcxg9lrkrCWgKbidLF"
+					"Digest padding must match the compiler format")
+				(let result (call base62_decode_padded &padded 32u32))
+				(let decoded (move result.unwrap))
+				(call assert_bytes &decoded &ascending "Padded digest must round trip")))
+
+		(fn long_vector_uses_dynamic_storage (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut bytes ([]u8:alloc 65u32))
+				(for (let i) (range 0u32 bytes.len)
+					(body
+						(:set bytes i i.inc.to-u8)))
+				(call vector
+					&bytes
+					"XU7aRnUuYXJgTm0BYhWYQPeztaFAiWdSXYvSoQGvccLVoyaShRFbvb6FIFHkesvXivQc6wIJtfPqqg56Mg8Rrz")))
+
+		(fn alphabet_and_u32_boundaries (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut output ([]u8{62}:repeat 0u8))
+				(for (let i) (range 0u32 62u32)
+					(body
+						(call assert
+							(call base62_encode_u32 i (&mut output) i 1u32)
+							"Single digits must fit")
+						(let value (call base62_decode_u32 &base62_alphabet[i..i.inc]))
+						(call assert
+							(:eq? value.unwrap i) "Every digit has its case-sensitive value")))
+				(call assert_bytes
+					&output "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+					"Base62 orders lowercase before uppercase")
+				(let maximum (call base62_decode_u32 "0004GFfc3"))
+				(call assert (:eq? maximum.unwrap u32:MAX) "The largest u32 must decode")
+				(let overflow (call base62_decode_u32 "4GFfc4"))
+				(call assert overflow.none? "One above u32:MAX must fail")
+				(let empty (call base62_decode_u32 ""))
+				(call assert empty.none? "Empty numbers must fail")
+				(let invalid (call base62_decode_u32 "0!"))
+				(call assert invalid.none? "Reject punctuation in integers")))
+
+		(fn bounded_writes_are_atomic (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut out ([]u8{8}:repeat 46u8))
+				(call assert (:eq? (call base62_width 0u32) 1u32) "Zero occupies one digit")
+				(call assert
+					(call base62_encode_u32 62u32 (&mut out) 1u32 6u32) "Padded value must fit")
+				(call assert_bytes &out ".000010." "Only write inside the requested span")
+				(call assert
+					(:not? (call base62_encode_u32 62u32 (&mut out) 0u32 1u32))
+					"Reject short digit width")
+				(call assert
+					(:not? (call base62_encode_u32 1u32 (&mut out) 7u32 u32:MAX))
+					"Reject overflowing end")
+				(call assert
+					(:not? (call base62_encode_u32 1u32 (&mut out) u32:MAX 1u32))
+					"Reject invalid start")
+				(call assert_bytes
+					&out ".000010." "Failed writes must leave the entire buffer intact")
+				(call assert
+					(call base62_encode_u32 u32:MAX (&mut out) 2u32 6u32)
+					"Maximum u32 fits in six digits")
+				(call assert_bytes &out ".04GFfc3" "Maximum u32 must fit an exact suffix")))
+
+		(fn decoding_rejects_non_digits (params) (returns void)
+			(@pragma (test))
+			(body
+				(let punctuation (call base62_decode "abcde_"))
+				(call assert punctuation.is-null "Reject punctuation after a complete group")
+				(let space (call base62_decode " 0"))
+				(call assert space.is-null "Do not trim whitespace")
+				(let high ([]u8{2}:new 48u8 255u8))
+				(let invalid (call base62_decode &high))
+				(call assert invalid.is-null "Reject non-ASCII bytes after zeroes")))))

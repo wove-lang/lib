@@ -1,0 +1,172 @@
+(module base16
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Encode two hexadecimal digits per byte and accept either case when decoding.")
+
+	(let base16_alphabet "0123456789abcdef")
+	(let base16_upper "0123456789ABCDEF")
+
+	(fn base16_pair (params (byte u8) (digits &[]u8)) (returns []u8{2})
+		(@doc "Select the high and low digits in display order.")
+		(body
+			(return
+				([]u8{2}:new digits[(:shr byte.to-u32 4i32)] digits[(:and byte.to-u32 15u32)]))))
+
+	(fn base16_matches (params (bytes &[]u8) (text &[]u8)) (returns bool)
+		(@doc "Compare the lowercase encoding directly with text without allocating a temporary string.")
+		(body
+			(if (:or? (:ne? (:and text.len 1u32) 0u32) (:ne? (:shr text.len 1i32) bytes.len))
+				(@doc "Require one complete digit pair per byte without doubling a potentially large length.")
+				(then (return false)))
+
+			(for (let i) (range 0u32 bytes.len)
+				(@doc "Stop at the first differing pair.")
+				(body
+					(let pair (call base16_pair bytes[i] &base16_alphabet))
+					(let at (:mul i 2u32))
+
+					(if (:or? (:ne? pair[0u32] text[at]) (:ne? pair[1u32] text[at.inc]))
+						(@doc "Uppercase digits do not match the canonical lowercase encoding.")
+						(then (return false)))))
+
+			(return true)))
+
+	(fn base16_encode (params (bytes &[]u8)) (returns []u8)
+		(@doc "Encode bytes as lowercase hexadecimal, including all leading zeroes.")
+		(body
+			(return (call encode_digits &bytes &base16_alphabet))))
+
+	(fn base16_encode_upper (params (bytes &[]u8)) (returns []u8)
+		(@doc "Encode bytes using the uppercase RFC 4648 alphabet.")
+		(body
+			(return (call encode_digits &bytes &base16_upper))))
+
+	(fn encode_digits (params (bytes &[]u8) (digits &[]u8)) (returns []u8)
+		(@doc "Check the doubled length before allocating the exact output once.")
+		(body
+			(let-mut output ([]u8:alloc (:mul-checked bytes.len 2u32)))
+
+			(for (let i) (range 0u32 bytes.len)
+				(@doc "Write the high nibble before the low nibble.")
+				(body
+					(let pair (call base16_pair bytes[i] &digits))
+					(let at (:mul i 2u32))
+					(:set output at pair[0u32])
+					(:set output at.inc pair[1u32])))
+
+			(return (move output))))
+
+	(fn hex_value (params (byte u8)) (returns u32)
+		(@doc "Return the digit value or an out-of-range value for a non-hexadecimal byte.")
+		(body
+			(let number (:sub byte.to-u32 48u32))
+
+			(if (:lt? number 10u32)
+				(@doc "ASCII decimal digits form a contiguous range.")
+				(then (return number)))
+
+			(let letter (:sub (:or byte.to-u32 32u32) 97u32))
+
+			(if (:lt? letter 6u32)
+				(@doc "Folding the ASCII case bit maps A through F to a through f.")
+				(then (return (:add letter 10u32))))
+
+			(return 16u32)))
+
+	(fn base16_decode (params (text &[]u8)) (returns (optional []u8))
+		(@doc "Decode complete pairs, rejecting odd lengths, separators and non-hexadecimal digits.")
+		(body
+			(if (:ne? (:and text.len 1u32) 0u32)
+				(@doc "A final single digit cannot encode a byte.")
+				(then (return (optional:none ([] u8)))))
+
+			(let-mut output ([]u8:alloc (:shr text.len 1i32)))
+
+			(for (let i) (range 0u32 output.len)
+				(@doc "Validate both digits before packing the byte.")
+				(body
+					(let at (:mul i 2u32))
+					(let high (call hex_value text[at]))
+					(let low (call hex_value text[at.inc]))
+
+					(if (:gte? (:or high low) 16u32)
+						(@doc "Either invalid digit sets a bit above the nibble.")
+						(then (return (optional:none ([] u8)))))
+
+					(:set output i (:or.to-u8 (:shl high 4i32) low))))
+
+			(return (optional:some (move output)))))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert/core.wove" (only assert assert_bytes))
+
+		(fn empty_input_is_valid (params) (returns void)
+			(@pragma (test))
+			(body
+				(let encoded (call base16_encode ""))
+				(call assert encoded.len.eqz? "Empty bytes must have no digits")
+				(let result (call base16_decode ""))
+				(call assert result.is-null.not? "Empty text must decode")
+				(let decoded (move result.unwrap))
+				(call assert decoded.len.eqz? "Empty text must produce no bytes")))
+
+		(fn encoding_preserves_case_and_leading_zeroes (params) (returns void)
+			(@pragma (test))
+			(body
+				(let bytes ([]u8{5}:new 0u8 1u8 171u8 205u8 239u8))
+				(let lower (call base16_encode &bytes))
+				(let upper (call base16_encode_upper &bytes))
+				(call assert_bytes
+					&lower "0001abcdef" "Lowercase pairs must include leading zeroes")
+				(call assert_bytes &upper "0001ABCDEF" "Uppercase pairs must follow RFC 4648")))
+
+		(fn decoding_accepts_mixed_case (params) (returns void)
+			(@pragma (test))
+			(body
+				(let result (call base16_decode "00666F6f626172FF"))
+				(call assert result.is-null.not? "Mixed hex case must be accepted")
+				(let bytes (move result.unwrap))
+				(let expected ([]u8{8}:new 0u8 102u8 111u8 111u8 98u8 97u8 114u8 255u8))
+				(call assert_bytes &bytes &expected "Decode each pair in byte order")))
+
+		(fn reject_hex (params (text &[]u8)) (returns void)
+			(body
+				(let result (call base16_decode &text))
+				(call assert result.is-null "Invalid hex must return none")))
+
+		(fn decoding_rejects_malformed_pairs (params) (returns void)
+			(@pragma (test))
+			(body
+				(call reject_hex "abc")
+				(call reject_hex "ffg0")
+				(call reject_hex "0G")
+				(call reject_hex "0x12")
+				(call reject_hex " 1")
+				(call reject_hex "0:")))
+
+		(fn lowercase_comparison_is_exact (params) (returns void)
+			(@pragma (test))
+			(body
+				(let bytes ([]u8{2}:new 0u8 175u8))
+				(call assert (call base16_matches &bytes "00af") "Canonical hex must match")
+				(call assert
+					(:not? (call base16_matches &bytes "00AF")) "Comparison is case sensitive")
+				(call assert
+					(:not? (call base16_matches &bytes "00af0")) "Reject trailing half bytes")
+				(call assert (:not? (call base16_matches &bytes "af")) "Require leading zeroes")
+				(call assert (:not? (call base16_matches &bytes "00ae")) "Compare the last digit")))
+
+		(fn all_byte_values_round_trip (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut bytes ([]u8:alloc 256u32))
+				(for (let i) (range 0u32 256u32)
+					(body
+						(:set bytes i i.to-u8)))
+				(let text (call base16_encode &bytes))
+				(let result (call base16_decode &text))
+				(call assert result.is-null.not? "All encoded bytes must decode")
+				(let decoded (move result.unwrap))
+				(call assert_bytes &decoded &bytes "Round trip all byte values")))))
