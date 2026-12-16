@@ -1,0 +1,97 @@
+(module hash_set
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Store distinct copyable keys in insertion order.")
+
+	(use wove-file "../hash_index" (only (type HashIndex) hash_index hash_index_len hash_index_capacity hash_index_candidates hash_index_next hash_index_insert))
+
+	(struct HashSet
+		(generic (type K))
+		(fields
+			(index HashIndex)
+			(keys []K)))
+
+	(fn hash_set (generic (type K)) (params) (returns (specialize HashSet K))
+		(body
+			(let index (call hash_index))
+			(let capacity (call hash_index_capacity &index))
+			(return
+				(struct:new (specialize HashSet K)
+					(index (move index)) (keys ([]:alloc K capacity))))))
+
+	(fn hash_set_len (generic (type K)) (params (set &(specialize HashSet K))) (returns u32)
+		(body
+			(return (call hash_index_len &set/index))))
+
+	(fn hash_set_find (generic (type K) (fn H (fn-type (params K) (returns u32))) (fn Eq (fn-type (params K K) (returns bool)))) (params (set &(specialize HashSet K)) (key K)) (returns (optional u32))
+		(body
+			(return (call (specialize find_key K Eq) &set key (call H key)))))
+
+	(fn find_key (generic (type K) (fn Eq (fn-type (params K K) (returns bool)))) (params (set &(specialize HashSet K)) (key K) (hash u32)) (returns (optional u32))
+		(body
+			(let-mut cursor (call hash_index_candidates &set/index hash))
+			(let keys &set/keys)
+			(while true
+				(body
+					(let candidate (call hash_index_next &set/index (&mut cursor)))
+					(if (optional:none? candidate)
+						(then (return (optional:none u32))))
+					(if (call Eq keys[(optional:unwrap candidate)] key)
+						(then (return candidate)))))))
+
+	(fn grow_items (generic (type T)) (params (items &[]T) (capacity u32)) (returns []T)
+		(body
+			(let-mut larger ([]:alloc T capacity))
+			(for (let i item) &items
+				(body
+					([]:set larger i item)))
+			(return (move larger))))
+
+	(fn hash_set_insert (generic (type K) (fn H (fn-type (params K) (returns u32))) (fn Eq (fn-type (params K K) (returns bool)))) (params (set (mut (specialize HashSet K))) (key K)) (returns u32)
+		(@doc "Return the stable ordinal of the existing or newly inserted key.")
+		(body
+			(let hash (call H key))
+			(let known (call (specialize find_key K Eq) &set key hash))
+			(if (bool:not? (optional:none? known))
+				(then (return (optional:unwrap known))))
+			(let id (call hash_index_len &set/index))
+			(let old_capacity (call hash_index_capacity &set/index))
+			(call hash_index_insert (&mut set/index) hash id)
+			(if (u32:eq? id old_capacity)
+				(then
+					(let larger
+						(call (specialize grow_items K)
+							&set/keys (call hash_index_capacity &set/index)))
+					(set set/keys (move larger))))
+			(let keys (&mut set/keys))
+			([]:set keys id key)
+			(return id)))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert" (only assert))
+
+		(fn collide (params (key u32)) (returns u32)
+			(body
+				(return 0u32)))
+
+		(fn same (params (a u32) (b u32)) (returns bool)
+			(body
+				(return (:eq? a b))))
+
+		(fn distinct_keys (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut keys (call (specialize hash_set u32)))
+				(for (let i) (range 0u32 37u32)
+					(body
+						(let id (call (specialize hash_set_insert u32 collide same) (&mut keys) i))
+						(call assert (:eq? id i) "Distinct colliding keys keep insertion order")))
+				(let again (call (specialize hash_set_insert u32 collide same) (&mut keys) 0u32))
+				(call assert again.eqz? "Repeated key reuses its ordinal after growth")
+				(call assert
+					(:eq? (call (specialize hash_set_len u32) &keys) 37u32)
+					"Duplicate leaves size unchanged")
+				(let missing (call (specialize hash_set_find u32 collide same) &keys 37u32))
+				(call assert missing.none? "Unknown key with equal hash is absent")))))

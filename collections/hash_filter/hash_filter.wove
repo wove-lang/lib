@@ -1,0 +1,49 @@
+(module hash_filter
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "A one-word exclusion filter. Zero-initialized storage always permits an exact search.")
+
+	(let hash_filter_empty 0xffffffffffffffffu64)
+	(let hash_filter_unknown 0u64)
+
+	(fn hash_filter_single (params (hash u32)) (returns u64)
+		(@doc "Keep one possible bucket. Reuse this singleton to probe several filters.")
+		(body
+			(return (:xor hash_filter_empty (:shl 1u64 (:and.to-i32 hash 63u32))))))
+
+	(fn hash_filter_union (params (left u64) (right u64)) (returns u64)
+		(@doc "Only exclusions common to both inputs remain certain.")
+		(body
+			(return (:and left right))))
+
+	(fn hash_filter_may_contain (params (filter u64) (single u64)) (returns bool)
+		(@doc "A positive result always requires exact comparison against the records.")
+		(body
+			(return (:eq? (:and filter single) filter))))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert" (only assert))
+
+		(fn conservative_union (params) (returns void)
+			(@pragma (test))
+			(body
+				(let first (call hash_filter_single 0u32))
+				(let last (call hash_filter_single 63u32))
+				(let both (call hash_filter_union first last))
+				(call assert
+					(:not? (call hash_filter_may_contain hash_filter_empty first))
+					"Empty filter rules out every key")
+				(call assert
+					(call hash_filter_may_contain both first) "Union keeps the first bucket")
+				(call assert (call hash_filter_may_contain both last) "Union keeps the high bit")
+				(call assert
+					(call hash_filter_may_contain both (call hash_filter_single 64u32))
+					"Colliding keys reach exact lookup")
+				(call assert
+					(:not? (call hash_filter_may_contain both (call hash_filter_single 2u32)))
+					"Unseen bucket is excluded")
+				(call assert
+					(:eq? (call hash_filter_union both hash_filter_unknown) hash_filter_unknown)
+					"Unknown input invalidates all exclusions")))))

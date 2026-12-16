@@ -1,0 +1,103 @@
+(module hash_map
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Associate copyable values with distinct keys. Replacing a value keeps its original key and ordinal.")
+
+	(use wove-file "../hash_index" (only hash_index_capacity))
+	(use wove-file "../hash_set" (only (type HashSet) hash_set hash_set_len hash_set_find hash_set_insert grow_items))
+
+	(struct HashMap
+		(generic (type K) (type V))
+		(fields
+			(keys (specialize HashSet K))
+			(values []V)))
+
+	(fn hash_map (generic (type K) (type V)) (params) (returns (specialize HashMap K V))
+		(body
+			(let keys (call (specialize hash_set K)))
+			(let capacity (call hash_index_capacity &keys/index))
+			(return
+				(struct:new (specialize HashMap K V)
+					(keys (move keys)) (values ([]:alloc V capacity))))))
+
+	(fn hash_map_len (generic (type K) (type V)) (params (map &(specialize HashMap K V))) (returns u32)
+		(body
+			(return (call (specialize hash_set_len K) &map/keys))))
+
+	(fn hash_map_get (generic (type K) (type V) (fn H (fn-type (params K) (returns u32))) (fn Eq (fn-type (params K K) (returns bool)))) (params (map &(specialize HashMap K V)) (key K)) (returns (optional V))
+		(body
+			(let id (call (specialize hash_set_find K H Eq) &map/keys key))
+			(if (optional:none? id)
+				(then (return (optional:none V))))
+			(let values &map/values)
+			(return (optional:some values[(optional:unwrap id)]))))
+
+	(fn hash_map_insert (generic (type K) (type V) (fn H (fn-type (params K) (returns u32))) (fn Eq (fn-type (params K K) (returns bool)))) (params (map (mut (specialize HashMap K V))) (key K) (value V)) (returns bool)
+		(@doc "Return true on insertion and false on replacement.")
+		(body
+			(let count (call (specialize hash_set_len K) &map/keys))
+			(let previous (call hash_index_capacity &map/keys/index))
+			(let id (call (specialize hash_set_insert K H Eq) (&mut map/keys) key))
+			(if (u32:eq? id previous)
+				(then
+					(let larger
+						(call (specialize grow_items V)
+							&map/values (call hash_index_capacity &map/keys/index)))
+					(set map/values (move larger))))
+			(let values (&mut map/values))
+			([]:set values id value)
+			(return (u32:eq? id count))))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert" (only assert))
+		(use wove-file "../key" (only (type Hash) (type Equals)))
+
+		(struct Key
+			(fields
+				(n u32)))
+
+		(fn code (params (k Key)) (returns u32)
+			(body
+				(return (:and k/n 1u32))))
+
+		(fn same_key (params (a Key) (b Key)) (returns bool)
+			(body
+				(return (:eq? a/n b/n))))
+
+		(impl Hash Key
+			(fn hash code))
+
+		(impl Equals Key
+			(fn equals same_key))
+
+		(fn replace_colliding_key (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut table (call (specialize hash_map Key i32)))
+				(for (let i) (range 0u32 33u32)
+					(body
+						(let fresh
+							(call (specialize hash_map_insert Key i32 code same_key)
+								(&mut table) (Key:new (n i)) i.to-i32))
+						(call assert fresh "Distinct keys must insert through growth")))
+				(let key (Key:new (n 0u32)))
+				(let other (Key:new (n 2u32)))
+				(let equal (key.equals other))
+				(call assert
+					(:and? (:eq? key.hash other.hash) equal.not?) "Different keys can share a hash")
+				(let fresh
+					(call (specialize hash_map_insert Key i32 code same_key) (&mut table) key -1i32))
+				(call assert fresh.not? "Replacing a key reports an update")
+				(call assert
+					(:eq? (call (specialize hash_map_len Key i32) &table) 33u32)
+					"Update preserves count")
+				(let result (call (specialize hash_map_get Key i32 code same_key) &table key))
+				(call assert (:eq? result.unwrap -1i32) "Updated value is visible")
+				(let kept (call (specialize hash_map_get Key i32 code same_key) &table other))
+				(call assert (:eq? kept.unwrap 2i32) "Collision preserves the other value")
+				(let missing
+					(call (specialize hash_map_get Key i32 code same_key)
+						&table (Key:new (n 40u32))))
+				(call assert missing.none? "Missing keys return none")))))
