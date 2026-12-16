@@ -140,3 +140,19 @@ the complete bit pattern, including negative signed keys.
 ```lisp
 (call (specialize hash_set_contains u32 u32_hash u32_equal) &rows id)
 ```
+
+## Sorting
+
+Import `lib:collections/sort` for an allocation-free, unstable heapsort.
+`(call (specialize sort u32 less) (&mut values))` orders a mutable slice
+using a strict comparison on two copyable elements. Sorting takes O(n log n)
+comparisons and O(1) extra space.
+
+For borrowed context or fallible comparisons, initialize a cursor with
+`(call sort_begin count)` where `count` is the prefix length. While
+`(call sort_pending &cursor)`, compare the elements at `cursor/left` and
+`cursor/right`. Pass the result to
+`(call (specialize sort_step T) (&mut cursor) (&mut values) less)`.
+On error, stop before stepping. The prefix remains a permutation of the
+original values and may be partially sorted. Keep the slice unchanged
+between steps.
