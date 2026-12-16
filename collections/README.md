@@ -102,3 +102,31 @@ with `hash_filter_union`. Pass the resulting word and the query singleton to
 `hash_filter_may_contain`. Check exact keys on every positive result.
 The filter uses the low six bits of each hash. A zero word means
 `hash_filter_unknown` and permits every query, including after saturation.
+
+## Reservation and reuse
+
+`hash_map_with_capacity K V` and `hash_set_with_capacity K` accept a minimum
+entry count with the same rounding and overflow rules as the index.
+`hash_map_contains` and `hash_set_contains` take the same specializations and
+arguments as the corresponding lookups.
+
+Use `hash_map_get_or_insert` with the same arguments as `hash_map_insert` to
+keep the first value associated with a key. It returns the stored value in
+one lookup. The default argument is evaluated even on a hit.
+
+`hash_index_clear`, `hash_set_clear K` and `hash_map_clear K V` accept a mutable
+borrow and retain allocated storage. Clearing invalidates all cursors and
+ordinals. It visits only the live prefix and does not erase the old bytes.
+
+## Caller-owned keys
+
+When the records themselves are copyable keys, use
+`(call (specialize hash_index_find K same) &index &rows hash key)`. This
+returns the newest equal record ID or none. Every indexed ID must address
+a live element of the supplied array.
+
+For byte strings, import `lib:collections/byte_keys`. `bytes_hash` returns the
+FNV-1a digest and `bytes_equal` compares complete byte views.
+`(call bytes_get_or_insert (&mut index) &rows id)` indexes a row of a
+`[][]u8` table and returns the first equal row ID. Keep the table and
+indexed bytes stable until clear. No byte strings are copied into the index.

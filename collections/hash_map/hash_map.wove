@@ -4,7 +4,7 @@
 	(@doc "Associate copyable values with distinct keys. Replacing a value keeps its original key and ordinal.")
 
 	(use wove-file "../hash_index" (only hash_index_capacity))
-	(use wove-file "../hash_set" (only (type HashSet) hash_set hash_set_len hash_set_find hash_set_insert grow_items))
+	(use wove-file "../hash_set" (only (type HashSet) hash_set hash_set_clear hash_set_contains hash_set_with_capacity hash_set_len hash_set_find hash_set_insert grow_items))
 
 	(struct HashMap
 		(generic (type K) (type V))
@@ -14,7 +14,16 @@
 
 	(fn hash_map (generic (type K) (type V)) (params) (returns (specialize HashMap K V))
 		(body
-			(let keys (call (specialize hash_set K)))
+			(return (call (specialize empty_map K V) (call (specialize hash_set K))))))
+
+	(fn hash_map_with_capacity (generic (type K) (type V)) (params (minimum u32)) (returns (specialize HashMap K V))
+		(body
+			(return
+				(call (specialize empty_map K V)
+					(call (specialize hash_set_with_capacity K) minimum)))))
+
+	(fn empty_map (generic (type K) (type V)) (params (keys (specialize HashSet K))) (returns (specialize HashMap K V))
+		(body
 			(let capacity (call hash_index_capacity &keys/index))
 			(return
 				(struct:new (specialize HashMap K V)
@@ -32,21 +41,47 @@
 			(let values &map/values)
 			(return (optional:some values[(optional:unwrap id)]))))
 
+	(fn hash_map_contains (generic (type K) (type V) (fn H (fn-type (params K) (returns u32))) (fn Eq (fn-type (params K K) (returns bool)))) (params (map &(specialize HashMap K V)) (key K)) (returns bool)
+		(body
+			(return (call (specialize hash_set_contains K H Eq) &map/keys key))))
+
+	(fn hash_map_clear (generic (type K) (type V)) (params (map (mut (specialize HashMap K V)))) (returns void)
+		(body
+			(call (specialize hash_set_clear K) (&mut map/keys))))
+
+	(fn hash_map_get_or_insert (generic (type K) (type V) (fn H (fn-type (params K) (returns u32))) (fn Eq (fn-type (params K K) (returns bool)))) (params (map (mut (specialize HashMap K V))) (key K) (value V)) (returns V)
+		(@doc "Return the existing value or store and return the supplied default in one probe.")
+		(body
+			(let count (call (specialize hash_set_len K) &map/keys))
+			(let id (call (specialize ensure_key K V H Eq) (&mut map) key))
+			(let values (&mut map/values))
+			(if (u32:eq? id count)
+				(then ([]:set values id value)))
+			(return values[id])))
+
 	(fn hash_map_insert (generic (type K) (type V) (fn H (fn-type (params K) (returns u32))) (fn Eq (fn-type (params K K) (returns bool)))) (params (map (mut (specialize HashMap K V))) (key K) (value V)) (returns bool)
 		(@doc "Return true on insertion and false on replacement.")
 		(body
 			(let count (call (specialize hash_set_len K) &map/keys))
+			(let id (call (specialize ensure_key K V H Eq) (&mut map) key))
+			(let values (&mut map/values))
+			([]:set values id value)
+			(return (u32:eq? id count))))
+
+	(fn ensure_key (generic (type K) (type V) (fn H (fn-type (params K) (returns u32))) (fn Eq (fn-type (params K K) (returns bool)))) (params (map (mut (specialize HashMap K V))) (key K)) (returns u32)
+		(body
 			(let previous (call hash_index_capacity &map/keys/index))
 			(let id (call (specialize hash_set_insert K H Eq) (&mut map/keys) key))
+
 			(if (u32:eq? id previous)
+				(@doc "Keys and values share capacity. The first new key beyond it grows both parallel arrays.")
 				(then
 					(let larger
 						(call (specialize grow_items V)
 							&map/values (call hash_index_capacity &map/keys/index)))
 					(set map/values (move larger))))
-			(let values (&mut map/values))
-			([]:set values id value)
-			(return (u32:eq? id count))))
+
+			(return id)))
 
 	(group
 		(@pragma (cfg test))
@@ -71,6 +106,30 @@
 
 		(impl Equals Key
 			(fn equals same_key))
+
+		(fn first_value_survives_growth (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut map (call (specialize hash_map_with_capacity Key u32) 1u32))
+				(for (let i) (range 0u32 20u32)
+					(body
+						(let v
+							(call (specialize hash_map_get_or_insert Key u32 code same_key)
+								(&mut map) (Key:new (n i)) i))
+						(call assert (:eq? v i) "New keys return the supplied value")))
+				(let key (Key:new (n 0u32)))
+				(let kept
+					(call (specialize hash_map_get_or_insert Key u32 code same_key)
+						(&mut map) key 99u32))
+				(call assert kept.eqz? "A zero value is present and must not be replaced")
+				(call (specialize hash_map_clear Key u32) (&mut map))
+				(call assert
+					(:not? (call (specialize hash_map_contains Key u32 code same_key) &map key))
+					"Clearing invalidates old values")
+				(let fresh
+					(call (specialize hash_map_get_or_insert Key u32 code same_key)
+						(&mut map) key 44u32))
+				(call assert (:eq? fresh 44u32) "A reused slot receives a fresh default")))
 
 		(fn replace_colliding_key (params) (returns void)
 			(@pragma (test))
