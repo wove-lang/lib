@@ -44,7 +44,7 @@ all insertions with the requested full hash, newest first. Duplicate IDs count
 separately in `hash_index_len`. Use a cursor with the index that created it
 and finish the search before inserting again.
 
-The index is append-only. Bucket storage grows geometrically and search
-allocates nothing. With well-distributed hashes, insertion takes amortized
+The index is append-only. Bucket heads and entries share one allocation
+that doubles when full. Searches allocate nothing. With well-distributed hashes, insertion takes amortized
 constant time and a lookup takes expected constant time plus the number
 of matches. A single crowded bucket can require a linear scan.
