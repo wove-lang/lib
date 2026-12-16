@@ -23,3 +23,12 @@ All operations borrow their inputs. Embedded zeroes are ordinary bytes.
 - `bytes_copy source (&mut destination) offset` writes into reserved space
   and returns the end offset. Supply room for the entire input.
 - `is_byte_at` and `is_three_bytes` match fixed bytes in checked ranges.
+
+## Bounded writing
+
+Import `lib:bytes/writer`. Start with `(call written_offset 0u32)` and
+pass the returned `ByteWriter` to each subsequent operation. `write_byte`
+and `write_bytes` append only complete fragments. `write_prefix` retains
+the fitting part on overflow. `advance_write` measures without a buffer.
+Match the result for `Written` (next offset), `OutputCapacity` or
+`InvalidUtf8`. The latter can come from quoted text emission.

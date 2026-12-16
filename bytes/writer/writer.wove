@@ -1,0 +1,136 @@
+(module byte_writer
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Compose bounded writes into borrowed output. A failed cursor never changes the destination.")
+
+	(enum ByteWriter
+		(@doc "Reserve all u32 offsets for success and preserve the first failure across writes.")
+		(variants
+			(Written u32)
+			(OutputCapacity)
+			(InvalidUtf8)))
+
+	(fn written_offset (params (next u32)) (returns ByteWriter)
+		(@doc "Start at an existing byte offset. Each emission checks its own destination.")
+		(body
+			(return (ByteWriter:Written next))))
+
+	(fn advance_write (params (offset ByteWriter) (width u32)) (returns ByteWriter)
+		(@doc "Measure a span without allocating or reserving a sentinel position.")
+		(body
+			(match offset
+				(@doc "Check the remaining unsigned range before adding.")
+				(case Written
+					(let start)
+
+					(if (:gt? width (:sub u32:MAX start))
+						(@doc "A width beyond the representable range cannot be measured.")
+						(then (return ByteWriter:OutputCapacity)))
+
+					(return (ByteWriter:Written (:add start width))))
+				(case _ (return offset)))))
+
+	(fn write_byte (params (output (mut []u8)) (offset ByteWriter) (byte u8)) (returns ByteWriter)
+		(@doc "Append a single byte if the destination has room.")
+		(body
+			(match offset
+				(@doc "An existing error prevents all writes.")
+				(case Written
+					(let next)
+
+					(if (:gte? next output.len)
+						(@doc "The destination bound also guards the cursor increment.")
+						(then (return ByteWriter:OutputCapacity)))
+
+					(:set output next byte)
+					(return (ByteWriter:Written next.inc)))
+				(case _ (return offset)))))
+
+	(fn write_prefix (params (output (mut []u8)) (offset ByteWriter) (bytes &[]u8)) (returns ByteWriter)
+		(@doc "Write the longest fitting prefix and report capacity failure if bytes remain.")
+		(body
+			(match offset
+				(@doc "Check the endpoint before subtracting unsigned offsets.")
+				(case Written
+					(let start)
+
+					(if (:gt? start output.len)
+						(@doc "Even an empty write requires a valid starting cursor.")
+						(then (return ByteWriter:OutputCapacity)))
+
+					(let room (:sub output.len start))
+					(let-mut count bytes.len)
+
+					(if (:gt? count room)
+						(@doc "Bound the loop once for the whole fragment.")
+						(then (:set count room)))
+
+					(for (let index) (range 0u32 count)
+						(@doc "Copy exactly the writable prefix.")
+						(body
+							(:set output (:add start index) bytes[index])))
+
+					(if (:lt? count bytes.len)
+						(@doc "Do not publish an incomplete fragment as a complete write.")
+						(then (return ByteWriter:OutputCapacity)))
+
+					(return (ByteWriter:Written (:add start count))))
+				(case _ (return offset)))))
+
+	(fn write_bytes (params (output (mut []u8)) (offset ByteWriter) (bytes &[]u8)) (returns ByteWriter)
+		(@doc "Append a whole fragment or leave the output intact.")
+		(body
+			(match offset
+				(@doc "Preflight the whole fragment before the first store.")
+				(case Written
+					(let start)
+
+					(if (:or? (:gt? start output.len) (:gt? bytes.len (:sub output.len start)))
+						(@doc "Reject an invalid start and a short suffix without touching either view.")
+						(then (return ByteWriter:OutputCapacity)))
+
+					(return (call write_prefix (&mut output) offset &bytes)))
+				(case _ (return offset)))))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert/core.wove" (only assert))
+
+		(fn fragment_policy (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut dest ([]u8{3}:repeat 33u8))
+				(let cursor (call write_byte (&mut dest) (call written_offset 0u32) 65u8))
+				(let failed (call write_bytes (&mut dest) cursor "BCD"))
+				(match failed
+					(case OutputCapacity)
+					(case _ (call assert false "Reject incomplete append")))
+				(let sticky (call write_byte (&mut dest) failed 88u8))
+				(match sticky
+					(case OutputCapacity)
+					(case _ (call assert false "Capacity failure sticks")))
+				(call assert
+					(:and? (:eq? dest[0u32] 65u8) (:eq? dest[1u32] 33u8) (:eq? dest[2u32] 33u8))
+					"Atomic failure leaves output intact")
+				(let prefix (call write_prefix (&mut dest) cursor "BCD"))
+				(match prefix
+					(case OutputCapacity)
+					(case _ (call assert false "Truncation reported")))
+				(call assert
+					(:and? (:eq? dest[1u32] 66u8) (:eq? dest[2u32] 67u8))
+					"Partial write retains prefix")))
+
+		(fn full_range (params) (returns void)
+			(@pragma (test))
+			(body
+				(let full (call advance_write (call written_offset 0u32) u32:MAX))
+				(match full
+					(case Written
+						(let end)
+						(call assert (:eq? end u32:MAX) "Maximum remains representable"))
+					(case _ (call assert false "Full range")))
+				(let overflow (call advance_write full 1u32))
+				(match overflow
+					(case OutputCapacity)
+					(case _ (call assert false "Cursor cannot wrap")))))))
