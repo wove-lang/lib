@@ -1,0 +1,196 @@
+(module posix_path
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Operate on slash-separated byte paths without touching the filesystem.")
+
+	(use wove-file "../../bytes/bytes.wove" (only bytes_equal_span bytes_copy))
+
+	(fn relative_start (params (path &[]u8) (cwd &[]u8)) (returns u32)
+		(@doc "Trim a complete current-directory prefix from a path when present.")
+		(body
+			(let width cwd.len)
+
+			(if
+				(:and?
+					width.gtz?
+					(:lt? width path.len)
+					(call bytes_equal_span &path 0u32 width &cwd 0u32 width)
+					(:or? (:eq? cwd[width.dec] 47u8) (:eq? path[width] 47u8)))
+				(@doc "A matching partial directory name still belongs to an unrelated absolute path.")
+				(then
+					(if (:eq? cwd[width.dec] 47u8)
+						(@doc "A slash-terminated directory already includes its separator.")
+						(then (return width)))
+
+					(return width.inc)))
+
+			(return 0u32)))
+
+	(fn directory_width (params (path &[]u8)) (returns u32)
+		(@doc "Return the unsigned directory-prefix width, including its final slash when present.")
+		(body
+			(let-mut cursor path.len)
+
+			(while cursor.gtz?
+				(@doc "Test for remaining bytes before decrementing the reverse cursor; a bare or empty name returns zero.")
+				(body
+					(if (:eq? path[cursor.dec] 47u8)
+						(@doc "The last separator bounds the complete directory prefix.")
+						(then (return cursor)))
+
+					(:set cursor cursor.dec)))
+
+			(return 0u32)))
+
+	(fn path_directory_width (params (defining_path &[]u8) (request &[]u8)) (returns u32)
+		(@doc "Use the defining directory only when the requested path is relative.")
+		(body
+			(if (:or? request.len.eqz? (:eq? request[0u32] 47u8))
+				(@doc "An absolute or empty path needs no prefix.")
+				(then (return 0u32)))
+
+			(return (call directory_width &defining_path))))
+
+	(fn file_path_width (params (defining_path &[]u8) (request &[]u8)) (returns (optional u32))
+		(@doc "Measure a nonempty file request relative to a defining file without resolving any components.")
+		(body
+			(let prefix (call path_directory_width &defining_path &request))
+			(if (:or? request.len.eqz? (:gt? request.len (:sub u32:MAX prefix)))
+				(then (return (optional:none u32))))
+			(return (optional:some (:add prefix request.len)))))
+
+	(fn write_file_path (params (defining_path &[]u8) (request &[]u8) (output (mut []u8))) (returns (optional u32))
+		(@doc "Return the required length even for a short buffer. Write only when the entire spelling fits.")
+		(body
+			(let size (call file_path_width &defining_path &request))
+			(if (:or? size.none? (:gt? size.unwrap output.len))
+				(then (return size)))
+			(let end (call copy_file_path &defining_path &request (&mut output[0u32..size.unwrap])))
+			(return (optional:some end))))
+
+	(fn copy_file_path (params (defining_path &[]u8) (request &[]u8) (output (mut []u8))) (returns u32)
+		(@doc "Copy both spans into an exact-sized destination after a single directory scan.")
+		(body
+			(let prefix (:sub output.len request.len))
+			(let start (call bytes_copy &defining_path[0u32..prefix] (&mut output) 0u32))
+			(return (call bytes_copy &request (&mut output) start))))
+
+	(fn join_file_path (params (defining_path &[]u8) (request &[]u8)) (returns []u8)
+		(@doc "Allocate exactly the spelled path. Empty or unrepresentable requests yield an empty owner.")
+		(body
+			(let size (call file_path_width &defining_path &request))
+			(if size.none?
+				(then (return ([]u8:alloc 0u32))))
+			(let-mut path ([]u8:alloc size.unwrap))
+			(let end (call copy_file_path &defining_path &request (&mut path)))
+			(return (move path))))
+
+	(fn append_component (params (request &[]u8) (start u32) (end u32) (output (mut []u8)) (offset u32)) (returns u32)
+		(@doc "Append slash and the component span to reserved space, returning the new end.")
+		(body
+			(:set output offset 47u8)
+			(return (call bytes_copy &request[start..end] (&mut output) offset.inc))))
+
+	(fn normalize_rooted (params (request &[]u8) (output (mut []u8)) (base u32)) (returns (optional u32))
+		(@doc "Resolve against a normalized directory prefix in output, using zero bytes for the initial root. Return the final length including the root slash. Invalid input or insufficient scratch returns none and may leave scratch changed.")
+		(body
+			(if (:or? output.len.eqz? (:gt? base output.len))
+				(then (return (optional:none u32))))
+			(let-mut written base)
+			(if (:or? (:and? request.len.gtz? (:eq? request[0u32] 47u8)) (:eq? base 1u32))
+				(then (:set written 0u32)))
+			(let-mut cursor 0u32)
+			(let length request.len)
+
+			(while (:lt? cursor length)
+				(@doc "Read one component at a time, accepting repeated or trailing separators.")
+				(body
+					(let start cursor)
+
+					(while (:and? (:lt? cursor length) (:ne? request[cursor] 47u8))
+						(@doc "Find the component boundary without reading beyond the request.")
+						(body
+							(if request[cursor].eqz?
+								(@doc "Reject an embedded NUL even in a component later discarded.")
+								(then (return (optional:none u32))))
+
+							(:set cursor cursor.inc)))
+
+					(let width (:sub cursor start))
+
+					(if width.gtz?
+						(@doc "An empty component is already represented by the surrounding separators.")
+						(then
+							(let dot (:eq? request[start] 46u8))
+
+							(if (:and? (:eq? width 2u32) dot (:eq? request[start.inc] 46u8))
+								(@doc "A parent component removes one directory, stopping at the root.")
+								(then
+									(let prefix (call directory_width &output[0u32..written]))
+									(if prefix.gtz?
+										(then (:set written prefix.dec))))
+								(else
+									(if (:and?.not? (:eq? width 1u32) dot)
+										(@doc "A single dot leaves the directory unchanged.")
+										(then
+											(if (:not-lt? width (:sub output.len written))
+												(then (return (optional:none u32))))
+											(:set written
+												(call append_component
+													&request start cursor (&mut output)
+													written))))))))
+
+					(if (:lt? cursor length)
+						(@doc "Advance past a separator only when it is inside the request.")
+						(then (:set cursor cursor.inc)))))
+
+			(if written.eqz?
+				(then
+					(:set output 0u32 47u8)
+					(return (optional:some 1u32))))
+			(return (optional:some written))))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert/core.wove" (only assert assert_bytes))
+
+		(fn spelling (params) (returns void)
+			(@pragma (test))
+			(body
+				(let joined (call join_file_path "/a/main" "link/../x"))
+				(call assert_bytes &joined "/a/link/../x" "preserve symlink traversal")
+				(let absolute (call join_file_path "/a/main" "/x"))
+				(call assert_bytes &absolute "/x" "absolute replaces base")
+				(let-mut out ([]u8{4}:repeat 42u8))
+				(let needed (call write_file_path "/a/f" "xy" (&mut out)))
+				(call assert (:eq? needed.unwrap 5u32) "short size")
+				(call assert_bytes &out "****" "atomic short write")
+				(let end (call write_file_path "/a/f" "x" (&mut out)))
+				(call assert (:eq? end.unwrap 4u32) "exact size")
+				(call assert_bytes &out "/a/x" "exact join")
+				(let empty (call file_path_width "f" ""))
+				(call assert empty.none? "empty request")))
+
+		(fn boundaries (params) (returns void)
+			(@pragma (test))
+			(body
+				(call assert (:eq? (call directory_width "file") 0u32) "bare file")
+				(call assert (:eq? (call relative_start "/ab/file" "/a") 0u32) "component boundary")
+				(call assert (:eq? (call relative_start "/a/file" "/a") 3u32) "prefix")
+				(call assert (:eq? (call relative_start "/a" "/") 1u32) "root prefix")))
+
+		(fn rooted (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut out ([]u8:alloc 6u32))
+				(let base (call normalize_rooted "/a/b" (&mut out) 0u32))
+				(let end (call normalize_rooted ".././/xyz/" (&mut out) base.unwrap))
+				(call assert_bytes &out[0u32..end.unwrap] "/a/xyz" "relative reduction")
+				(let root (call normalize_rooted "/../../" (&mut out) end.unwrap))
+				(call assert_bytes &out[0u32..root.unwrap] "/" "clamp to root")
+				(let short (call normalize_rooted "abcdef" (&mut out) 0u32))
+				(call assert short.none? "short scratch")
+				(let nul ([]u8{2}:new 97u8 0u8))
+				(let invalid (call normalize_rooted &nul (&mut out) 0u32))
+				(call assert invalid.none? "embedded nul")))))
