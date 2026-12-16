@@ -3,6 +3,15 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Encode two hexadecimal digits per byte and accept either case when decoding.")
 
+	(use wove-file "../encoder" (only (type Encoder)))
+
+	(struct Base16
+		(fields))
+
+	(impl Encoder Base16
+		(fn encode base16_encode)
+		(fn encode_into base16_encode_into))
+
 	(let base16_alphabet "0123456789abcdef")
 	(let base16_upper "0123456789ABCDEF")
 
@@ -45,16 +54,37 @@
 		(@doc "Check the doubled length before allocating the exact output once.")
 		(body
 			(let-mut output ([]u8:alloc (:mul-checked bytes.len 2u32)))
+			(call write_pairs &bytes &digits (&mut output) 0u32)
+			(return (move output))))
 
+	(fn base16_encode_into (params (bytes &[]u8) (output (mut []u8)) (start u32)) (returns (optional u32))
+		(@doc "Write lowercase pairs and return their total length.")
+		(body
+			(return (call pairs_into &bytes &base16_alphabet (&mut output) start))))
+
+	(fn base16_encode_upper_into (params (bytes &[]u8) (output (mut []u8)) (start u32)) (returns (optional u32))
+		(@doc "Write uppercase pairs and return their total length.")
+		(body
+			(return (call pairs_into &bytes &base16_upper (&mut output) start))))
+
+	(fn pairs_into (params (bytes &[]u8) (digits &[]u8) (output (mut []u8)) (start u32)) (returns (optional u32))
+		(@doc "Compare whole pairs before doubling the byte count.")
+		(body
+			(if (:or? (:gt? start output.len) (:gt? bytes.len (:shr (:sub output.len start) 1i32)))
+				(then (return (optional:none u32))))
+			(call write_pairs &bytes &digits (&mut output) start)
+			(return (optional:some (:mul bytes.len 2u32)))))
+
+	(fn write_pairs (params (bytes &[]u8) (digits &[]u8) (output (mut []u8)) (start u32)) (returns void)
+		(@doc "Fill a validated span in one pass.")
+		(body
 			(for (let i) (range 0u32 bytes.len)
 				(@doc "Write the high nibble before the low nibble.")
 				(body
 					(let pair (call base16_pair bytes[i] &digits))
-					(let at (:mul i 2u32))
+					(let at (:add start (:mul i 2u32)))
 					(:set output at pair[0u32])
-					(:set output at.inc pair[1u32])))
-
-			(return (move output))))
+					(:set output at.inc pair[1u32])))))
 
 	(fn hex_value (params (byte u8)) (returns u32)
 		(@doc "Return the digit value or an out-of-range value for a non-hexadecimal byte.")
@@ -102,10 +132,27 @@
 
 		(use wove-file "../../test/assert/core.wove" (only assert assert_bytes))
 
+		(fn caller_buffer_preserves_surrounding_bytes (params) (returns void)
+			(@pragma (test))
+			(body
+				(let-mut out ([]u8{6}:repeat 46u8))
+				(let lower (Base16:encode_into "zo" (&mut out) 1u32))
+				(call assert (:eq? lower.unwrap 4u32) "Report bytes written, excluding the offset")
+				(call assert_bytes &out ".7a6f." "Lowercase pairs must stay inside the span")
+				(let upper (call base16_encode_upper_into "zo" (&mut out) 2u32))
+				(call assert (:eq? upper.unwrap 4u32) "Uppercase pairs fit the exact suffix")
+				(let short (Base16:encode_into "zo" (&mut out) 3u32))
+				(call assert short.none? "Reject a missing low digit")
+				(let past (Base16:encode_into "" (&mut out) u32:MAX))
+				(call assert past.none? "Reject an out-of-range empty write")
+				(let empty (Base16:encode_into "" (&mut out) 6u32))
+				(call assert empty.unwrap.eqz? "Empty input fits at the end")
+				(call assert_bytes &out ".77A6F" "Rejected and empty writes preserve the buffer")))
+
 		(fn empty_input_is_valid (params) (returns void)
 			(@pragma (test))
 			(body
-				(let encoded (call base16_encode ""))
+				(let encoded (Base16:encode ""))
 				(call assert encoded.len.eqz? "Empty bytes must have no digits")
 				(let result (call base16_decode ""))
 				(call assert result.is-null.not? "Empty text must decode")
