@@ -10,7 +10,7 @@
 	(use
 		(@pragma (cfg (os "macos")))
 		c-header "<unistd.h>" (only mkdtemp))
-	(use wove-file "../../bytes/bytes.wove" (only bytes_copy bytes_ends_with))
+	(use wove-file "../../bytes" (only bytes_copy bytes_ends_with))
 
 	(let template_end "XXXXXX")
 	(let temporary_key "TMPDIR")
@@ -101,7 +101,7 @@
 		(@pragma (cfg test))
 
 		(use c-header "<unistd.h>" (only rmdir))
-		(use wove-file "../../test/assert/core.wove" (only assert assert_bytes))
+		(use wove-file "../../test/assert/core" (only assert assert_bytes))
 
 		(fn private_directory (params) (returns void)
 			(@pragma (test))

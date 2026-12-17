@@ -11,7 +11,7 @@
 	Wide and fullwidth scalars occupy two cells. Combining and format marks,
 	grapheme extenders, and Hangul medial and final jamo occupy zero cells.`)
 
-	(use wove-file "../utf8/utf8.wove" (only utf8_decode utf8_width))
+	(use wove-file "../utf8" (only utf8_decode utf8_width))
 
 	(let width_transitions
 		([]u32{1033}:new
@@ -201,7 +201,7 @@
 	(group
 		(@pragma (cfg test))
 
-		(use wove-file "../../test/assert/core.wove" (only assert))
+		(use wove-file "../../test/assert/core" (only assert))
 
 		(fn scalar_widths (params) (returns void)
 			(@pragma (test))

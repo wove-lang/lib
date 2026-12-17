@@ -17,7 +17,7 @@
 		c-header "<spawn.h>" (only (as posix_spawn_file_actions_addchdir_np add_spawn_directory)))
 	(use c-header "<sys/wait.h>" (only (type (as Pid WaitPid)) waitpid WNOHANG WIFEXITED WEXITSTATUS WIFSIGNALED WTERMSIG))
 	(use c-header "<unistd.h>" (only environ STDOUT_FILENO STDERR_FILENO))
-	(use wove-file "./descriptors.wove" (only (type CaptureDescriptors)))
+	(use wove-file "../descriptors" (only (type CaptureDescriptors)))
 
 	(let inherited_directory "")
 

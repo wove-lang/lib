@@ -228,7 +228,7 @@
 		(@pragma (cfg test))
 
 		(use wove-file "../../bytes" (only bytes_equal))
-		(use wove-file "../../test/assert/core.wove" (only assert))
+		(use wove-file "../../test/assert/core" (only assert))
 
 		(fn bounded_digits (params) (returns void)
 			(@pragma (test))

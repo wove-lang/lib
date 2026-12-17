@@ -138,7 +138,7 @@
 	(group
 		(@pragma (cfg test))
 
-		(use wove-file "../../test/assert/core.wove" (only assert assert_bytes))
+		(use wove-file "../../test/assert/core" (only assert assert_bytes))
 
 		(fn single_digits (params) (returns void)
 			(@pragma (test))

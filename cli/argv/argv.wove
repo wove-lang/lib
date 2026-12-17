@@ -29,8 +29,8 @@
 	retains the relevant argv and spec indices, using -1 where inapplicable.
 	Discard output rows after a failed parse.`)
 
-	(use wove-file "../../base/base10/base10.wove" (only read_decimal_digits))
-	(use wove-file "../../bytes/bytes.wove" (only (as bytes_equal_span same_bytes)))
+	(use wove-file "../../base/base10" (only read_decimal_digits))
+	(use wove-file "../../bytes" (only (as bytes_equal_span same_bytes)))
 
 	(enum ArgKind
 		(@doc "An unfilled specification has no assigned operand kind.")
@@ -669,7 +669,7 @@
 	(group
 		(@pragma (cfg test))
 
-		(use wove-file "../../test/assert/core.wove" (only assert))
+		(use wove-file "../../test/assert/core" (only assert))
 
 		(fn options (params) (returns void)
 			(@pragma (test))

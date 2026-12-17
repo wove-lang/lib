@@ -131,7 +131,7 @@
 	(group
 		(@pragma (cfg test))
 
-		(use wove-file "../../test/assert/core.wove" (only assert))
+		(use wove-file "../../test/assert/core" (only assert))
 
 		(fn before (params (a u32) (b u32)) (returns bool)
 			(body

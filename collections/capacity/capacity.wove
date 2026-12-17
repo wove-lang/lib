@@ -39,7 +39,7 @@
 	(group
 		(@pragma (cfg test))
 
-		(use wove-file "../../test/assert/core.wove" (only assert))
+		(use wove-file "../../test/assert/core" (only assert))
 
 		(fn doubling (params) (returns void)
 			(@pragma (test))

@@ -1,25 +1,25 @@
-(module base10_256
+(module base10_128
 	(@copyright "Copyright (c) 2026 wove contributors")
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Format decimal integers into a caller-provided byte view, retaining any fitting prefix.")
 
-	(fn write_decimal_u256 (params (output (mut []u8)) (offset u32) (value u256)) (returns (optional u32))
+	(fn write_decimal_u128 (params (output (mut []u8)) (offset u32) (value u128)) (returns (optional u32))
 		(@doc "Return the end offset on success. A short view retains the most significant digits that fit.")
 		(body
 			(if (:gte? offset output.len)
 				(@doc "Even one digit or sign needs a writable byte at the starting position.")
 				(then (return (optional:none u32))))
 
-			(let-mut digits ([]u8{78}:repeat 0u8))
+			(let-mut digits ([]u8{39}:repeat 0u8))
 			(let-mut count 0u32)
 			(let-mut remaining value)
 
 			(while true
 				(@doc "Division produces digits in reverse order. Extract one digit even for zero.")
 				(body
-					(let quotient (:div remaining 10u256))
-					(let digit (:sub remaining (:mul quotient 10u256)))
-					(:set digits count (:add.to-u8 digit 48u256))
+					(let quotient (:div remaining 10u128))
+					(let digit (:sub remaining (:mul quotient 10u128)))
+					(:set digits count (:add.to-u8 digit 48u128))
 					(:set remaining quotient)
 					(:set count count.inc)
 
@@ -42,7 +42,7 @@
 
 			(return (optional:some next))))
 
-	(fn write_decimal_i256 (params (output (mut []u8)) (offset u32) (value i256)) (returns (optional u32))
+	(fn write_decimal_i128 (params (output (mut []u8)) (offset u32) (value i128)) (returns (optional u32))
 		(@doc "Include the sign in the bounded output prefix and return the optional end offset.")
 		(body
 			(if value.ltz?
@@ -53,41 +53,38 @@
 						(then (return (optional:none u32))))
 
 					(:set output offset 45u8)
-					(let base (:sub.to-u256 -1i256 value))
-					(return (call write_decimal_u256 (&mut output) offset.inc base.inc))))
+					(let base (:sub.to-u128 -1i128 value))
+					(return (call write_decimal_u128 (&mut output) offset.inc base.inc))))
 
-			(return (call write_decimal_u256 (&mut output) offset value.to-u256))))
+			(return (call write_decimal_u128 (&mut output) offset value.to-u128))))
 
 	(group
 		(@pragma (cfg test))
 
-		(use wove-file "../../bytes" (only bytes_equal))
-		(use wove-file "../../test/assert/core.wove" (only assert))
+		(use wove-file "../../../bytes" (only bytes_equal))
+		(use wove-file "../../../test/assert/core" (only assert))
 
-		(fn extremes_256 (params) (returns void)
+		(fn extremes_128 (params) (returns void)
 			(@pragma (test))
 			(body
-				(let-mut dest ([]u8:alloc 79u32))
-				(let end (call write_decimal_u256 (&mut dest) 1u32 u256:MAX))
+				(let-mut dest ([]u8:alloc 40u32))
+				(let end (call write_decimal_u128 (&mut dest) 1u32 u128:MAX))
 				(call assert
 					(:and?
 						(:eq? end.unwrap dest.len)
 						(call bytes_equal
-							&dest[1u32..79u32]
-							"115792089237316195423570985008687907853269984665640564039457584007913129639935"))
+							&dest[1u32..40u32] "340282366920938463463374607431768211455"))
 					"Unsigned maximum at offset")
-				(let signed (call write_decimal_i256 (&mut dest) 0u32 i256:MIN))
+				(let signed (call write_decimal_i128 (&mut dest) 0u32 i128:MIN))
 				(let used signed.unwrap)
 				(call assert
-					(call bytes_equal
-						&dest[0u32..used]
-						"-57896044618658097711785492504343953926634992332820282019728792003956564819968")
+					(call bytes_equal &dest[0u32..used] "-170141183460469231731687303715884105728")
 					"Signed minimum")
-				(let short (call write_decimal_i256 (&mut dest) 77u32 -123i256))
+				(let short (call write_decimal_i128 (&mut dest) 38u32 -123i128))
 				(call assert
-					(:and? short.none? (call bytes_equal &dest[77u32..79u32] "-1"))
+					(:and? short.none? (call bytes_equal &dest[38u32..40u32] "-1"))
 					"Short output retains prefix")
-				(let zero (call write_decimal_u256 (&mut dest) 0u32 0u256))
+				(let zero (call write_decimal_u128 (&mut dest) 0u32 0u128))
 				(call assert
 					(:and? (:eq? zero.unwrap 1u32) (:eq? dest[0u32] 48u8))
 					"Zero emits one digit")))))

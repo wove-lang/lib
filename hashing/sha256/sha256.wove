@@ -4,7 +4,7 @@
 	(@doc "Portable byte-oriented SHA256 from FIPS 180-4. Preferred SHA-2 digest for new library integrity records. Messages must contain fewer than 2^64 bits.")
 
 	(use wove-file "../hasher" (only (type Hasher)))
-	(use wove-file "../sha32.wove" (only sha_load_word sha_store_word sha_store_length))
+	(use wove-file "../sha32" (only sha_load_word sha_store_word sha_store_length))
 
 	(impl Hasher Sha256
 		(type Digest ([] u8 32))

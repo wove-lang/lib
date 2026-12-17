@@ -5,8 +5,8 @@
 
 test: build/wovec
 	build/wovec test base/base10/base10.wove
-	build/wovec test base/base10/wide128.wove
-	@result=$$(build/wovec test base/base10/wide256.wove --cflag=-std=c23 2>&1) && { printf '%s\n' "$$result"; } || { \
+	build/wovec test base/base10/wide128/wide128.wove
+	@result=$$(build/wovec test base/base10/wide256/wide256.wove --cflag=-std=c23 2>&1) && { printf '%s\n' "$$result"; } || { \
 		printf '%s\n' "$$result" >&2; \
 		test "$$(printf '%s\n' "$$result" | wc -l)" -eq 1 && \
 		printf '%s\n' "$$result" | grep -q '^{"code":89,"message":"i256 and u256 require working C23 _BitInt(256) support",' || exit 1; \

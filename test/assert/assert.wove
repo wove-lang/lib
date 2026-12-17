@@ -3,7 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 
 	(use wove-file "../../base/base16" (only base16_matches))
-	(use wove-file "./core.wove" (only (as assert check) (as assert_bytes check_bytes)))
+	(use wove-file "./core" (only (as assert check) (as assert_bytes check_bytes)))
 
 	(fn assert (params (condition bool) (message &[]u8)) (returns void)
 		(@doc "On failure, write the message to stderr and exit the current test.")

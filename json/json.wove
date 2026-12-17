@@ -1140,7 +1140,7 @@
 	(group
 		(@pragma (cfg test))
 
-		(use wove-file "../test/assert/core.wove" (only assert))
+		(use wove-file "../test/assert/core" (only assert))
 
 		(let document `{"a":[-1.0e2,"\u0062"]}`)
 
