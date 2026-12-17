@@ -105,7 +105,7 @@
 			(fn hash code))
 
 		(impl Equals Key
-			(fn equals same_key))
+			(fn eq? same_key))
 
 		(fn first_value_survives_growth (params) (returns void)
 			(@pragma (test))
@@ -143,7 +143,8 @@
 						(call assert fresh "Distinct keys must insert through growth")))
 				(let key (Key:new (n 0u32)))
 				(let other (Key:new (n 2u32)))
-				(let equal (key.equals other))
+				(let equal (key.eq? other))
+				(call assert (key.eq? (Key:new (n 0u32))) "Keys with the same value compare equal")
 				(call assert
 					(:and? (:eq? key.hash other.hash) equal.not?) "Different keys can share a hash")
 				(let fresh

@@ -7,4 +7,4 @@
 		(fn hash (params (self Self)) (returns u32)))
 
 	(trait Equals
-		(fn equals (params (self Self) (other Self)) (returns bool))))
+		(fn eq? (params (self Self) (other Self)) (returns bool))))

@@ -67,8 +67,10 @@ Pass the same two functions to every operation on a collection. The hash
 function takes a key and returns a `u32`. Equality takes two keys and returns
 a `bool`. Equal keys must have equal hashes and both operations must stay
 stable. For struct keys you can also bind those functions to the `Hash` and
-`Equals` traits in `lib:collections/key`. Trait implementations are local to
-the declaring module, so generic calls take the functions explicitly.
+`Equals` traits in `lib:collections/key`. For example, bind a comparison
+function with `(impl Equals Key (fn eq? same_key))` and call it as
+`(key.eq? other)`. Trait implementations are local to the declaring module,
+so generic calls take the functions explicitly.
 
 ```lisp
 (use wove-lib "lib:collections/hash_map"
