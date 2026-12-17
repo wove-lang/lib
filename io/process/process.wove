@@ -12,9 +12,9 @@
 
 	(use c-header "<errno.h>" (only errno EINTR))
 	(use c-header "<unistd.h>" (only read close (type Size)))
-	(use wove-file "../../bytes/packed/packed.wove" (only valid_program count_arguments argument_vector))
-	(use wove-file "./child.wove" (only spawn_capture_child_in reap_capture_child))
-	(use wove-file "./descriptors.wove" (only open_capture_descriptors))
+	(use wove-file "../../bytes/packed" (only valid_program count_arguments argument_vector))
+	(use wove-file "./child" (only spawn_capture_child_in reap_capture_child))
+	(use wove-file "./descriptors" (only open_capture_descriptors))
 
 	(enum CaptureError
 		(@doc "The failing host operation, independent of the child's exit code. Append only; diagnostic protocols use declaration order.")
@@ -225,9 +225,9 @@
 	(group
 		(@pragma (cfg test))
 
-		(use wove-file "../../test/assert/core.wove" (only assert assert_bytes))
-		(use wove-file "./child.wove" (only poll_capture_child))
-		(use wove-file "./files.wove" (only start_process_files))
+		(use wove-file "../../test/assert/core" (only assert assert_bytes))
+		(use wove-file "./child" (only poll_capture_child))
+		(use wove-file "./files" (only start_process_files))
 
 		(fn bounded_capture (params) (returns void)
 			(@pragma (test))

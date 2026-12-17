@@ -17,8 +17,8 @@
 	(use
 		(@pragma (cfg (any (os "linux") (all (os "macos") (os_min 270000)))))
 		c-header "<unistd.h>" (only pipe2))
-	(use wove-file "../../bytes/bytes.wove" (only bytes_copy))
-	(use wove-file "../temp/temp.wove" (only create_temporary_directory))
+	(use wove-file "../../../bytes" (only bytes_copy))
+	(use wove-file "../../temp" (only create_temporary_directory))
 
 	(struct CaptureDescriptors
 		(@doc "Keep the read and write ends of a capture pipe so setup can close each descriptor correctly.")

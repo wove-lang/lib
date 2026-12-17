@@ -3,7 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Operate on slash-separated byte paths without touching the filesystem.")
 
-	(use wove-file "../../bytes/bytes.wove" (only bytes_equal_span bytes_copy))
+	(use wove-file "../../bytes" (only bytes_equal_span bytes_copy))
 
 	(fn relative_start (params (path &[]u8) (cwd &[]u8)) (returns u32)
 		(@doc "Trim a complete current-directory prefix from a path when present.")
@@ -153,7 +153,7 @@
 	(group
 		(@pragma (cfg test))
 
-		(use wove-file "../../test/assert/core.wove" (only assert assert_bytes))
+		(use wove-file "../../test/assert/core" (only assert assert_bytes))
 
 		(fn spelling (params) (returns void)
 			(@pragma (test))

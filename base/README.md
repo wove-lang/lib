@@ -11,7 +11,7 @@ adjusting the path to your checkout.
 ## Decimal integers
 
 Import `lib:base/base10` for 32-bit and 64-bit writers and decimal reading.
-The separate `lib:base/base10/wide128.wove` and `lib:base/base10/wide256.wove`
+The separate `lib:base/base10/wide128` and `lib:base/base10/wide256`
 modules require target support for those widths. The latter requires C23.
 
 - `write_decimal_u32 (&mut output) offset value` returns the optional end

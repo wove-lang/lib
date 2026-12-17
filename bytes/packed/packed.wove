@@ -3,7 +3,7 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Read bounded NUL-terminated argument words and match immutable option lists.")
 
-	(use wove-file "../bytes.wove" (only bytes_copy (as bytes_equal equal_bytes) (as bytes_starts_with starts_with)))
+	(use wove-file "../../bytes" (only bytes_copy (as bytes_equal equal_bytes) (as bytes_starts_with starts_with)))
 
 	(fn argument_end (params (packed &[]u8) (start u32)) (returns u32)
 		(@doc "Find the next terminator in the counted argument view.")
@@ -122,7 +122,7 @@
 	(group
 		(@pragma (cfg test))
 
-		(use wove-file "../../test/assert/core.wove" (only assert assert_bytes))
+		(use wove-file "../../test/assert/core" (only assert assert_bytes))
 
 		(fn packed_rows (params) (returns void)
 			(@pragma (test))

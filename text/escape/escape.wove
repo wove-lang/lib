@@ -388,7 +388,7 @@
 		(@pragma (cfg test))
 
 		(use wove-file "../../bytes/writer" (only written_offset))
-		(use wove-file "../../test/assert/core.wove" (only assert))
+		(use wove-file "../../test/assert/core" (only assert))
 
 		(let sample_text `"\uD83D\uDE00"`)
 		(let sample_lone `"\uD800"`)

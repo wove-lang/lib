@@ -25,11 +25,11 @@ with no host error. `child_status` is optional and may survive capture I/O
 failure. `process_status` reports -1 on host failure, otherwise the exit
 code or 128 plus the signal.
 
-For file redirection import `lib:io/process/files.wove`. `start_process_files`
+For file redirection import `lib:io/process/files`. `start_process_files`
 takes new stdout and optional stderr paths and an explicit environment.
 The caller owns created files and must reap every positive pid even if
 closing the parent descriptors failed. Use `poll_capture_child` or
-`reap_capture_child` from `lib:io/process/child.wove`. A ready poll consumes
+`reap_capture_child` from `lib:io/process/child`. A ready poll consumes
 the result. Pending children still need a wait.
 
 ## Temporary directories
