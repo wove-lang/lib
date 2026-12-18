@@ -14,6 +14,10 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 ## Testing
 
+- CI must always run against the published Wove nightly installed by `make nightly`.
+  If publication or checksum verification fails, wait for a verified release and
+  rerun CI. Never substitute a source build or another compiler in CI.
+
 - Write tests inline in the Wove module they exercise. Mark each test function with
   `(@pragma (test))` and give it `(params)` and `(returns void)`.
 - Name each test for the behavior it checks. Signal failure with a nonzero exit.
