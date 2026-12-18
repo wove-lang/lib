@@ -88,7 +88,7 @@
 	(fn create_temporary_directory (params (suffix &[]u8)) (returns []u8)
 		(@doc "Create a directory with a /name.XXXXXX suffix under TMPDIR or /tmp. The caller removes it.")
 		(body
-			(let temporary (call getenv &temporary_key))
+			(let temporary (native:copy-cstr (call getenv &temporary_key)))
 
 			(if temporary.is-null
 				(@doc "An absent environment entry uses the system temporary root.")
