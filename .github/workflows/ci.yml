@@ -20,7 +20,17 @@ jobs:
             - uses: actions/checkout@v7.0.1
               with:
                   persist-credentials: false
-            - name: Install Wove nightly
-              run: make nightly
+            # Use a compiler with indexed thread callbacks until the rolling nightly includes them.
+            - uses: actions/checkout@v7.0.1
+              with:
+                  repository: wove-lang/wove
+                  ref: 6cc6813f543c015c49de3783afc30bab404bf655
+                  path: build/wove
+                  persist-credentials: false
+                  submodules: true
+            - name: Build Wove
+              run: |
+                  make -C build/wove build/wovec
+                  cp build/wove/build/wovec build/wovec
             - name: Run inline tests
               run: make test
