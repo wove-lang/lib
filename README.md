@@ -16,3 +16,4 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 - [path](path/README.md) joins and normalizes POSIX byte paths.
 - [test](test/README.md) provides assertions for inline Wove tests.
 - [text](text/README.md) handles UTF-8, display columns and quoted strings.
+- [worker](worker/README.md) runs checked operations on POSIX threads and reusable pools.

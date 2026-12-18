@@ -39,6 +39,10 @@ test: build/wovec
 	build/wovec test json/json.wove
 	build/wovec test math/uint128/uint128.wove
 	build/wovec test path/posix/posix.wove
+	build/wovec test worker/thread/thread.wove --cflag=-Iworker/thread --cflag=-pthread
+	build/wovec test worker/queue/queue.wove --cflag=-Iworker/thread --cflag=-pthread
+	build/wovec test worker/transfer/transfer.wove --cflag=-Iworker/thread --cflag=-Iworker/transfer --cflag=-pthread
+	build/wovec test worker/pool/pool.wove --cflag=-Iworker/pool --cflag=-pthread
 
 nightly build/wovec:
 	sh .github/tools/nightly.sh
