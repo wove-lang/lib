@@ -24,32 +24,32 @@
 		(@doc "Reserve storage before launch so failure never strands a running job.")
 		(body
 			(let count (call queue_length &queue/pending))
-			(let capacity ([]:capacity queue/pending))
+			(let capacity queue/pending.capacity)
 
 			(if (u32:eq? count capacity)
 				(@doc "Grow geometrically only when full, retaining the allocation after a drain.")
 				(then
-					(if (u32:eq? count 0xffffffffu32)
+					(if (:eq? count 0xffffffffu32)
 						(@doc "No larger array length is representable.")
 						(then (return false)))
 
 					(let next
-						(if (u32:gt? count 0x7fffffffu32)
+						(if (:gt? count 0x7fffffffu32)
 							(@doc "Saturate the final growth instead of wrapping the requested capacity.")
 							(then 0xffffffffu32)
 							(else (u32:add (u32:mul count 2u32) 1u32))))
 
-					(if (bool:not? ([]:try-reserve queue/pending next))
+					(if (:try-reserve.not? queue/pending next)
 						(@doc "No thread has started and all earlier handles remain available.")
 						(then (return false)))))
 
 			(let pending (call (specialize try_spawn Run) input))
 
-			(if (optional:none? pending)
+			(if pending.none?
 				(@doc "Only successful launches occupy a queue slot.")
 				(then (return false)))
 
-			([]:push queue/pending (move (optional:unwrap pending)))
+			(:push queue/pending (move pending.unwrap))
 			(return true)))
 
 	(fn drain_into (params (queue (mut ThreadQueue)) (results (mut []i32)) (offset u32)) (returns void)
@@ -78,27 +78,27 @@
 				(@doc "Reject a zero limit before allocating or starting work.")
 				(then (return (optional:none ([] i32)))))
 
-			(let storage ([]:try-alloc i32 ([]:len inputs)))
+			(let storage ([]:try-alloc i32 inputs.len))
 
-			(if (optional:none? storage)
+			(if storage.none?
 				(@doc "Require space for every result before launching the first thread.")
 				(then (return (optional:none ([] i32)))))
 
-			(let-mut results (move (optional:unwrap storage)))
+			(let-mut results (move storage.unwrap))
 			(let-mut queue (call thread_queue))
 			(let-mut offset 0u32)
 
-			(for (let i) (range 0u32 ([]:len inputs))
+			(for (let i) (range 0u32 inputs.len)
 				(@doc "Copy each input into the thread frame. No worker borrows the source array.")
 				(body
-					(if (bool:not? (call (specialize try_submit Run) (&mut queue) inputs[i]))
+					(if (:not? (call (specialize try_submit Run) (&mut queue) inputs[i]))
 						(@doc "Dropping the queue joins every admitted thread before reporting failure.")
 						(then (return (optional:none ([] i32)))))
 
 					(if
-						(bool:or?
+						(:or?
 							(u32:eq? (u32:sub (u32:inc i) offset) width)
-							(u32:eq? (u32:inc i) ([]:len inputs)))
+							(u32:eq? (u32:inc i) inputs.len))
 						(@doc "Drain a full batch or the last short batch before advancing the output offset.")
 						(then
 							(call drain_into (&mut queue) (&mut results) offset)
@@ -112,10 +112,12 @@
 		(use wove-file "../../test/assert/core" (only assert))
 
 		(fn increment (params (input i32)) (returns i32)
+			(@doc "Make each queued result distinguishable from its input.")
 			(body
 				(return (:add input 1i32))))
 
 		(fn ordered_drain_and_reuse (params) (returns void)
+			(@doc "Check submission order and reuse the queue after draining it.")
 			(@pragma (test))
 			(body
 				(let-mut pending (call thread_queue))

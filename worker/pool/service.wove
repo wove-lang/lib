@@ -1,0 +1,487 @@
+(module pool_service
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Run mixed jobs on persistent joinable services, with a bounded FIFO shared by all consumers.")
+
+	(use c-header "<pthread.h>" (only (type SpecificKey) (type SpecificPointer) pthread_key_create pthread_setspecific (type Joinable) pthread_create pthread_join pthread_setcancelstate PTHREAD_CANCEL_DISABLE (type Mutex) (type Condition) pthread_mutex_init pthread_cond_init pthread_mutex_lock pthread_mutex_unlock pthread_cond_wait pthread_cond_signal pthread_cond_broadcast))
+	(use c-header "<stdlib.h>" (only abort))
+	(use wove-file "../thread" (only protected_entry))
+
+	(struct Job
+		(@doc "Keep the original typed array destructor even when the queue drains different job types.")
+		(@pragma (deferred))
+		(fields
+			(input []u8)))
+
+	(fn abandon (params (unused SpecificPointer)) (returns void)
+		(@doc "Abort if a service exits with its callback guard still armed.")
+		(body
+			(call abort)))
+
+	(enum Retirement
+		(@doc "Retire before exposing a receipt or returning a scoped loan. Plain jobs retire on return.")
+		(variants
+			(AfterInvoke)
+			(BeforePublish)))
+
+	(struct Work
+		(@doc "Pair an owned job with the point at which it releases its busy slot.")
+		(fields
+			(retirement Retirement)
+			(job Job)))
+
+	(struct Slot
+		(@doc "Stage one job and track whether the service exit guard is installed.")
+		(fields
+			(jobs []Work)
+			(armed bool)))
+
+	(struct Inbox
+		(@doc "Move each job once between two stacks. Both reserve space before admission.")
+		(fields
+			(jobs []Work)
+			(ready []Work)
+			(limit u32)
+			(reserved u32)
+			(busy u32)
+			(closed bool)
+			(key SpecificKey)))
+
+	(struct Gate
+		(@doc "Serialize inbox changes and coordinate waiting producers and services.")
+		(@pragma (synchronized lock data))
+		(fields
+			(lock Mutex)
+			(data Inbox)
+			(changed Condition)
+			(space Condition)))
+
+	(struct Handle
+		(@doc "Keep the inbox and its synchronization objects alive across threads.")
+		(@pragma (shared))
+		(fields
+			(gates []Gate)))
+
+	(struct ServiceFrame
+		(@doc "Keep the service's inbox access and completion flag stable until join.")
+		(fields
+			(handle Handle)
+			(slot Slot)
+			(completed bool)))
+
+	(struct Service
+		(@doc "Own the native join right together with the frame used by the service.")
+		(@pragma (drop join_service) (retain id frames))
+		(fields
+			(id Joinable)
+			(frames []ServiceFrame)))
+
+	(fn complete (params (frame &ServiceFrame)) (returns bool)
+		(@doc "Distinguish a drained service from a thread that exited early.")
+		(body
+			(return frame/completed)))
+
+	(fn join_service (params (service (mut Service))) (returns void)
+		(@doc "Join before releasing the frame and verify that the service drained normally.")
+		(body
+			(let-mut previous 0i32)
+			(let-mut scratch 0i32)
+
+			(if (:nez? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
+				(@doc "Protect the join until the service releases its retained frame.")
+				(then (call abort)))
+
+			(if (:nez? (call pthread_join service/id null))
+				(@doc "Do not free an active service frame after a failed join.")
+				(then (call abort)))
+
+			(if (:not? (call complete &service/frames[0u32]))
+				(@doc "Require normal shutdown before dropping the service frame.")
+				(then (call abort)))
+
+			(if (:nez? (call pthread_setcancelstate previous (&mut scratch)))
+				(@doc "Restore cancellation once the join right has been discharged.")
+				(then (call abort)))))
+
+	(fn empty (params (data (mut Inbox))) (returns bool)
+		(@doc "Keep waiting while a future submission is possible and no work is queued.")
+		(body
+			(return (:and? (:or? data/closed.not? data/reserved.nez?) (:eqz? (call waiting &data))))))
+
+	(fn count (params (items &[]Work)) (returns u32)
+		(@doc "Measure one stack without taking ownership of its jobs.")
+		(body
+			(return items.len)))
+
+	(fn waiting (params (data &Inbox)) (returns u32)
+		(@doc "Count queued work across both stacks, excluding running jobs.")
+		(body
+			(return (:add (call count &data/jobs) (call count &data/ready)))))
+
+	(fn pop (params (data (mut Inbox)) (slot (mut Slot))) (returns bool)
+		(@doc "Take the oldest job and mark the service busy before releasing the inbox.")
+		(body
+			(if (:eqz? (call waiting &data))
+				(@doc "An empty queue after the wait ends signals final shutdown.")
+				(then
+					(if (:nez? (call pthread_setspecific &data/key null))
+						(@doc "Disarm the exit guard so a normal service exit cannot trigger it.")
+						(then (call abort)))
+
+					(return false)))
+
+			(if slot/armed.not?
+				(@doc "Install the exit guard once, before taking the first job.")
+				(then
+					(if (:nez? (call pthread_setspecific &data/key "running"))
+						(@doc "Never run a callback without detection of unexpected thread exit.")
+						(then (call abort)))
+
+					(set slot/armed true)))
+
+			(if (:eqz? (call count &data/ready))
+				(@doc "Refill the outgoing stack only after all older jobs have been taken.")
+				(then
+					(let-mut n (call count &data/jobs))
+
+					(while n.nez?
+						(@doc "Reverse the incoming stack to serve the oldest submission first.")
+						(body
+							(set n n.dec)
+							(let queued (:remove data/jobs n))
+							(:push data/ready (move queued))))))
+
+			(set data/busy data/busy.inc)
+			(let job (:remove data/ready (:dec (call count &data/ready))))
+			(:push slot/jobs (move job))
+			(return true)))
+
+	(fn fetch (params (gate &Gate) (slot (mut Slot))) (returns bool)
+		(@doc "Wait for work or shutdown and notify producers when space becomes available.")
+		(body
+			(if (:nez? (call pthread_mutex_lock (&mut gate/lock)))
+				(@doc "Hold the inbox lock across the availability check and dequeue.")
+				(then (call abort)))
+
+			(while (call empty (&mut gate/data))
+				(@doc "Wait while a producer or outstanding permit can still supply work.")
+				(body
+					(if (:nez? (call pthread_cond_wait (&mut gate/changed) (&mut gate/lock)))
+						(@doc "Release the mutex while sleeping so a producer can submit.")
+						(then (call abort)))))
+
+			(let ok (call pop (&mut gate/data) (&mut slot)))
+
+			(if (:nez? (call pthread_cond_signal (&mut gate/space)))
+				(@doc "Notify a blocked producer that another slot may be available.")
+				(then (call abort)))
+
+			(if (:nez? (call pthread_mutex_unlock (&mut gate/lock)))
+				(@doc "Run user code only after releasing the queue lock.")
+				(then (call abort)))
+
+			(return ok)))
+
+	(fn run (params (worker (mut ServiceFrame))) (returns void)
+		(@doc "Invoke jobs outside the lock until the inbox has drained.")
+		(body
+			(let gates &worker/handle/gates)
+
+			(while (call fetch &gates[0u32] (&mut worker/slot))
+				(@doc "Keep the service alive across jobs until the closed queue drains.")
+				(body
+					(let work (:remove worker/slot/jobs 0u32))
+					(let retirement work/retirement)
+					(let result (struct:invoke Job (move work/job)))
+
+					(if (:eq? retirement Retirement:AfterInvoke)
+						(@doc "Jobs that publish completion already retired their own busy slot.")
+						(then (let retired (call finish &gates[0u32]))))))
+
+			(set worker/completed true)))
+
+	(fn start_service (params (handle &Handle)) (returns (optional Service))
+		(@doc "Prepare stable storage before launching a service with its own inbox reference.")
+		(body
+			(let storage ([]ServiceFrame:try-alloc 1u32))
+
+			(if storage.none?
+				(@doc "Reserve the service frame before handing its address to pthreads.")
+				(then (return (optional:none Service))))
+
+			(let-mut frames (move storage.unwrap))
+			(let buffer ([]Work:try-alloc 0u32))
+
+			(if buffer.none?
+				(@doc "Give each service a private slot for the job it removes.")
+				(then (return (optional:none Service))))
+
+			(let-mut pending (move buffer.unwrap))
+
+			(if (:try-reserve.not? pending 1u32)
+				(@doc "Ensure dequeue can move one job without allocating under the lock.")
+				(then (return (optional:none Service))))
+
+			(let copy (struct:clone Handle &handle))
+			(let slot (Slot:new (jobs (move pending)) (armed false)))
+			(:set frames
+				0u32
+				(ServiceFrame:new (handle (move copy)) (slot (move slot)) (completed false)))
+			(let-mut id (struct:alloc Joinable))
+
+			(if
+				(:nez?
+					(call pthread_create
+						(&mut id) null (fn-ref (specialize protected_entry ServiceFrame run))
+						(&mut frames[0u32])))
+				(@doc "Unwind the retained frame if the native thread never starts.")
+				(then (return (optional:none Service))))
+
+			(return (optional:some (Service:new (id id) (frames (move frames)))))))
+
+	(fn finished (params (data (mut Inbox))) (returns bool)
+		(@doc "Remove one completed operation from the busy count.")
+		(body
+			(set data/busy data/busy.dec)
+			(return true)))
+
+	(fn finish (params (gate &Gate)) (returns bool)
+		(@doc "Update the busy count while holding the inbox lock.")
+		(body
+			(if (:nez? (call pthread_mutex_lock (&mut gate/lock)))
+				(@doc "Update the busy count under the same lock used to measure demand.")
+				(then (call abort)))
+
+			(let ok (call finished (&mut gate/data)))
+
+			(if (:nez? (call pthread_mutex_unlock (&mut gate/lock)))
+				(@doc "Publish the reduced demand before another reservation can grow the pool.")
+				(then (call abort)))
+
+			(return ok)))
+
+	(fn retire (params (inbox &Handle)) (returns void)
+		(@doc "Release the busy slot before the waiting caller can reserve its next job.")
+		(body
+			(let gates &inbox/gates)
+			(let retired (call finish &gates[0u32]))))
+
+	(fn full (params (data (mut Inbox)) (wait bool)) (returns bool)
+		(@doc "Wait only when a consumer can make progress without another permit being resolved.")
+		(body
+			(let held (call waiting &data))
+			(return
+				(:and? wait data/closed.not? held.nez? (:eq? data/reserved (:sub data/limit held))))))
+
+	(fn reserve (params (data (mut Inbox))) (returns u32)
+		(@doc "A successful reservation covers both queue stacks. Return demand for lazy launches, or zero on refusal.")
+		(body
+			(let used (:add (call waiting &data) data/reserved))
+
+			(if (:or? data/closed (:eq? used data/limit))
+				(@doc "Respect both shutdown and the shared limit on queued and reserved work.")
+				(then (return 0u32)))
+
+			(let size (:add (call count &data/jobs) data/reserved.inc))
+
+			(if (:try-reserve.not? data/jobs size)
+				(@doc "Guarantee space for every permit that might submit a job.")
+				(then (return 0u32)))
+
+			(if (:try-reserve.not? data/ready size)
+				(@doc "Reserve space for the matching reversal into the outgoing stack.")
+				(then (return 0u32)))
+
+			(set data/reserved data/reserved.inc)
+
+			(if (:gt? data/busy (:sub u32:MAX used.inc))
+				(@doc "Saturate demand when the running and pending counts cannot be added.")
+				(then (return u32:MAX)))
+
+			(return (:add data/busy used.inc))))
+
+	(fn admit (params (gate &Gate) (wait bool)) (returns u32)
+		(@doc "Reserve capacity under the lock and report the resulting service demand.")
+		(body
+			(if (:nez? (call pthread_mutex_lock (&mut gate/lock)))
+				(@doc "Serialize the capacity check and reservation against other producers.")
+				(then (call abort)))
+
+			(while (call full (&mut gate/data) wait)
+				(@doc "Wait only when a consumer can make room without another permit being returned.")
+				(body
+					(if (:nez? (call pthread_cond_wait (&mut gate/space) (&mut gate/lock)))
+						(@doc "Release the queue lock while waiting for space.")
+						(then (call abort)))))
+
+			(let demand (call reserve (&mut gate/data)))
+
+			(if (:nez? (call pthread_mutex_unlock (&mut gate/lock)))
+				(@doc "Expose the reservation before another caller measures remaining capacity.")
+				(then (call abort)))
+
+			(return demand)))
+
+	(fn resolve (params (data (mut Inbox)) (slot (mut Slot))) (returns bool)
+		(@doc "An empty slot returns the reservation. A populated slot transfers its sole job without allocating.")
+		(body
+			(if (:nez? (call count &slot/jobs))
+				(@doc "An unused permit returns capacity without adding a job.")
+				(then
+					(let job (:remove slot/jobs 0u32))
+					(:push data/jobs (move job))))
+
+			(set data/reserved data/reserved.dec)
+			(return (:and? data/closed data/reserved.eqz?))))
+
+	(fn publish_job (params (gate &Gate) (slot (mut Slot))) (returns bool)
+		(@doc "Wake a single service. The final coordinator broadcasts before joining the whole team.")
+		(body
+			(if (:nez? (call pthread_mutex_lock (&mut gate/lock)))
+				(@doc "Resolve the permit and its queued job in one critical section.")
+				(then (call abort)))
+
+			(let stopping (call resolve (&mut gate/data) (&mut slot)))
+
+			(if (:nez? (call pthread_cond_signal (&mut gate/changed)))
+				(@doc "Wake a service that can take the newly published work.")
+				(then (call abort)))
+
+			(if (:nez? (call pthread_cond_signal (&mut gate/space)))
+				(@doc "Wake a producer if the permit returned unused capacity.")
+				(then (call abort)))
+
+			(if (:nez? (call pthread_mutex_unlock (&mut gate/lock)))
+				(@doc "Publish the updated queue and reservation count together.")
+				(then (call abort)))
+
+			(return stopping)))
+
+	(fn stop (params (data (mut Inbox)) (drop bool)) (returns bool)
+		(@doc "Allow voluntary shutdown only after all reservations have been resolved.")
+		(body
+			(if (:or? drop data/reserved.eqz?)
+				(@doc "A voluntary close must respect outstanding permits.")
+				(then (set data/closed true)))
+
+			(return data/reserved.eqz?)))
+
+	(fn close (params (gate &Gate) (drop bool)) (returns bool)
+		(@doc "Apply the close decision under the lock and wake blocked callers.")
+		(body
+			(if (:nez? (call pthread_mutex_lock (&mut gate/lock)))
+				(@doc "Check for live permits under the lock that protects admission.")
+				(then (call abort)))
+
+			(let ok (call stop (&mut gate/data) drop))
+
+			(if (:nez? (call pthread_cond_broadcast (&mut gate/changed)))
+				(@doc "Wake every idle service so it can observe shutdown.")
+				(then (call abort)))
+
+			(if (:nez? (call pthread_cond_broadcast (&mut gate/space)))
+				(@doc "Let blocked producers recheck admission after a close request.")
+				(then (call abort)))
+
+			(if (:nez? (call pthread_mutex_unlock (&mut gate/lock)))
+				(@doc "Release the gate before the coordinator waits for services to exit.")
+				(then (call abort)))
+
+			(return ok)))
+
+	(fn open_inbox (params (capacity u32)) (returns (optional Handle))
+		(@doc "Allocate all stable controls before publishing a handle. Every partial owner unwinds in reverse order.")
+		(body
+			(if capacity.eqz?
+				(@doc "A zero-capacity inbox could never grant a permit.")
+				(then (return (optional:none Handle))))
+
+			(let storage ([]Gate:try-alloc 1u32))
+
+			(if storage.none?
+				(@doc "Keep native synchronization objects at a stable address.")
+				(then (return (optional:none Handle))))
+
+			(let-mut gates (move storage.unwrap))
+			(let jobs ([]Work:try-alloc 0u32))
+
+			(if jobs.none?
+				(@doc "Require an incoming stack before accepting submissions.")
+				(then (return (optional:none Handle))))
+
+			(let ready ([]Work:try-alloc 0u32))
+
+			(if ready.none?
+				(@doc "Require an outgoing stack to preserve FIFO order.")
+				(then (return (optional:none Handle))))
+
+			(let-mut lock (native:try-alloc Mutex))
+
+			(if lock.is-null
+				(@doc "Refuse an inbox without storage for its mutex.")
+				(then (return (optional:none Handle))))
+
+			(let-mut changed (native:try-alloc Condition))
+
+			(if changed.is-null
+				(@doc "Reserve a condition for services waiting for work.")
+				(then (return (optional:none Handle))))
+
+			(let-mut space (native:try-alloc Condition))
+
+			(if space.is-null
+				(@doc "Reserve a separate condition for producers waiting for capacity.")
+				(then (return (optional:none Handle))))
+
+			(let-mut key (native:try-alloc SpecificKey))
+
+			(if key.is-null
+				(@doc "Require a thread-specific key to detect abandoned jobs.")
+				(then (return (optional:none Handle))))
+
+			(if (:nez? (call pthread_mutex_init (&mut lock) null))
+				(@doc "Initialize the mutex before exposing any queue state.")
+				(then (return (optional:none Handle))))
+
+			(if (:nez? (call pthread_cond_init (&mut changed) null))
+				(@doc "Unwind the mutex if the service condition cannot be initialized.")
+				(then (return (optional:none Handle))))
+
+			(if (:nez? (call pthread_cond_init (&mut space) null))
+				(@doc "Release previously initialized controls if producer notification is unavailable.")
+				(then (return (optional:none Handle))))
+
+			(if (:nez? (call pthread_key_create (&mut key) (fn-ref abandon)))
+				(@doc "Install the exit callback before any service can start.")
+				(then (return (optional:none Handle))))
+
+			(let data
+				(Inbox:new
+					(jobs (move jobs.unwrap)) (ready (move ready.unwrap)) (limit capacity)
+					(reserved 0u32) (busy 0u32) (closed false) (key (move key))))
+			(let gate
+				(Gate:new
+					(lock (move lock)) (data (move data)) (changed (move changed))
+					(space (move space))))
+			(:set gates 0u32 (move gate))
+			(return (optional:some (Handle:new (gates (move gates)))))))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert/core" (only assert))
+
+		(fn closed_inbox_refuses_admission (params) (returns void)
+			(@doc "Both admission modes must return immediately after shutdown.")
+			(@pragma (test))
+			(body
+				(let opened (call open_inbox 1u32))
+				(let inbox (move opened.unwrap))
+				(let gates &inbox/gates)
+				(call assert (call close &gates[0u32] false) "close an idle inbox")
+				(call assert
+					(:eqz? (call admit &gates[0u32] false))
+					"reject immediate admission after close")
+				(call assert
+					(:eqz? (call admit &gates[0u32] true))
+					"reject waiting admission after close")))))

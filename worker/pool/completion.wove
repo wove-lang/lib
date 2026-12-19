@@ -1,0 +1,194 @@
+(module completion
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Every pending receipt consumes one completion from a shared FIFO, regardless of submission order.")
+
+	(use c-header "<pthread.h>" (only pthread_mutex_lock pthread_mutex_unlock))
+	(use c-header "<stdlib.h>" (only abort))
+	(use wove-file "./receipt.wove" (only (type Buffer) (type Cell) (type Ticket) (type Task) create dispatch join waiting))
+	(use wove-file "./team.wove" (only (type Pool) (type Directory) (type Permit)))
+
+	(struct TaskGroup
+		(@doc "Track uncollected tasks from one pool against a shared completion queue.")
+		(generic (type T Send))
+		(fields
+			(origin Directory)
+			(ticket (specialize Ticket T))
+			(tasks [](specialize Task T))))
+
+	(fn directory (params (pool &Directory)) (returns Directory)
+		(@doc "Retain the pool identity without borrowing the pool for the group's lifetime.")
+		(body
+			(let copy (struct:clone Directory &pool))
+			(return (move copy))))
+
+	(fn task_group (generic (type T Send)) (params (pool &Pool)) (returns (optional (specialize TaskGroup T)))
+		(@doc "Create a typed completion queue tied to the caller's pool.")
+		(body
+			(return (call (specialize group_for T) &pool/directory))))
+
+	(fn group_for (generic (type T Send)) (params (pool &Directory)) (returns (optional (specialize TaskGroup T)))
+		(@doc "Allocate a common result ticket and empty task list before retaining the directory.")
+		(body
+			(let created (call (specialize create T)))
+
+			(if created.none?
+				(@doc "Every member must publish into the same result cell.")
+				(then (return (optional:none (specialize TaskGroup T)))))
+
+			(let storage ([]:try-alloc (specialize Task T) 0u32))
+
+			(if storage.none?
+				(@doc "Release the new ticket if the group cannot hold its tasks.")
+				(then (return (optional:none (specialize TaskGroup T)))))
+
+			(let origin (call directory &pool))
+			(let ticket (move created.unwrap))
+			(let tasks (move storage.unwrap))
+			(return
+				(optional:some
+					(struct:new (specialize TaskGroup T)
+						(origin (move origin)) (ticket (move ticket)) (tasks (move tasks)))))))
+
+	(fn task_count (generic (type T Send)) (params (pending &(specialize TaskGroup T))) (returns u32)
+		(@doc "Count submitted tasks whose results have yet to be collected.")
+		(body
+			(let tasks &pending/tasks)
+			(return tasks.len)))
+
+	(fn grow (generic (type T Send)) (params (data (mut (specialize Buffer T))) (size u32)) (returns bool)
+		(@doc "Reserve space for completions without changing the number already queued.")
+		(body
+			(return (:try-reserve data/items size))))
+
+	(fn prepare (generic (type T Send)) (params (cell &(specialize Cell T)) (size u32)) (returns bool)
+		(@doc "Exclude publishers while expanding the shared result buffer.")
+		(body
+			(if (:not-eqz? (call pthread_mutex_lock (&mut cell/lock)))
+				(@doc "Protect the shared result buffer while reserving space for another completion.")
+				(then (call abort)))
+
+			(let ok (call (specialize grow T) (&mut cell/data) size))
+
+			(if (:not-eqz? (call pthread_mutex_unlock (&mut cell/lock)))
+				(@doc "Let producers publish once the result capacity is settled.")
+				(then (call abort)))
+
+			(return ok)))
+
+	(fn copy_ticket (generic (type T Send)) (params (source &(specialize Ticket T))) (returns (specialize Ticket T))
+		(@doc "Give a producer its own reference to the group's result cell.")
+		(body
+			(let copy (struct:clone (specialize Ticket T) &source))
+			(return (move copy))))
+
+	(fn submit_frame (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (pending (mut (specialize TaskGroup T))) (permit Permit) (frame (mut T))) (returns bool)
+		(@doc "Reserve delivery and consumption space before transferring any array from the caller.")
+		(body
+			(if (:same?.not? Directory &pending/origin &permit/directory)
+				(@doc "Refuse permits from pools that cannot deliver to this group.")
+				(then (return false)))
+
+			(let count (call (specialize task_count T) &pending))
+
+			(if (:eq? count 0xffffffffu32)
+				(@doc "Leave room for the incoming task without wrapping the count.")
+				(then (return false)))
+
+			(let size (u32:add count 1u32))
+
+			(if (:try-reserve.not? pending/tasks size)
+				(@doc "Reserve the task slot before moving anything out of the caller.")
+				(then (return false)))
+
+			(let cells &pending/ticket/cells)
+
+			(if (:not? (call (specialize prepare T) &cells[0u32] size))
+				(@doc "Ensure a producer can always return its result without allocating.")
+				(then (return false)))
+
+			(let ticket (call (specialize copy_ticket T) &pending/ticket))
+			(let accepted
+				(call (specialize dispatch T Run) (move ticket) (move permit) (&mut frame)))
+
+			(if accepted.none?
+				(@doc "Only accepted tasks contribute to the pending count.")
+				(then (return false)))
+
+			(:push pending/tasks (move accepted.unwrap))
+			(return true)))
+
+	(fn ready (generic (type T Send)) (params (cell &(specialize Cell T))) (returns bool)
+		(@doc "Check for a published frame under the lock without consuming it.")
+		(body
+			(if (:not-eqz? (call pthread_mutex_lock (&mut cell/lock)))
+				(@doc "Observe readiness under the same lock used by publishers.")
+				(then (call abort)))
+
+			(let empty (call (specialize waiting T) (&mut cell/data)))
+
+			(if (:not-eqz? (call pthread_mutex_unlock (&mut cell/lock)))
+				(@doc "Release the result lock before returning the observation.")
+				(then (call abort)))
+
+			(return empty.not?)))
+
+	(fn task_ready (generic (type T Send)) (params (pending &(specialize TaskGroup T))) (returns bool)
+		(@doc "Report whether the group can yield a completion without waiting.")
+		(body
+			(let cells &pending/ticket/cells)
+			(return (call (specialize ready T) &cells[0u32]))))
+
+	(fn take_task (generic (type T Send)) (params (pending (mut (specialize TaskGroup T)))) (returns (optional (specialize Task T)))
+		(@doc "The last unused receipt can take the earliest result. It leaves the group already joined.")
+		(body
+			(let count (call (specialize task_count T) &pending))
+
+			(if (:eq? count 0u32)
+				(@doc "An empty group has no producer to wait for.")
+				(then (return (optional:none (specialize Task T)))))
+
+			(let-mut task (:remove pending/tasks (u32:sub count 1u32)))
+			(call (specialize join T) (&mut task))
+			(return (optional:some (move task)))))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert/core" (only assert))
+		(use wove-file "./team.wove" (only open_team reserve try_close))
+
+		(struct Payload
+			(@doc "Track ownership of a dynamic array across the submission boundary.")
+			(fields
+				(values []u32)))
+
+		(fn append_value (params (item (mut Payload))) (returns void)
+			(@doc "Make callback execution visible through an additional array element.")
+			(body
+				(:push item/values 42u32)))
+
+		(fn foreign_permit_preserves_frame (params) (returns void)
+			(@doc "Refuse a different pool's permit before transferring the input or adding a task.")
+			(@pragma (test))
+			(body
+				(let first (call open_team 1u32 1u32 false))
+				(let second (call open_team 1u32 1u32 false))
+				(let pool (move first.unwrap))
+				(let-mut other (move second.unwrap))
+				(let created (call (specialize task_group Payload) &pool))
+				(let-mut pending (move created.unwrap))
+				(let held (call reserve &other false))
+				(let-mut values ([]u32:alloc 1u32))
+				(:set values 0u32 17u32)
+				(let-mut item (Payload:new (values (move values))))
+				(let accepted
+					(call (specialize submit_frame Payload append_value)
+						(&mut pending) (move held.unwrap) (&mut item)))
+				(call assert accepted.not? "reject a permit from another pool")
+				(let returned &item/values)
+				(call assert (:eq? returned.len 1u32) "keep the original array")
+				(call assert (:eq? returned[0u32] 17u32) "keep the original value")
+				(call assert
+					(:eqz? (call (specialize task_count Payload) &pending)) "refusal adds no task")
+				(call assert (call try_close (&mut other)) "release the foreign permit")))))

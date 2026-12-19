@@ -1,0 +1,152 @@
+(module worker
+	(@copyright "Copyright (c) 2026 wove contributors")
+	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
+	(@doc "Bind worker operations to the concrete handles and callbacks selected by the caller.")
+
+	(struct Worker
+		(@doc "Qualify constructors without allocating a worker or storing any process state.")
+		(fields))
+
+	(trait PoolFactory
+		(@doc "Choose eager or on-demand service creation for a bounded pool.")
+		(type Pool)
+
+		(fn open-pool (params (limit u32) (capacity u32)) (returns (optional Pool))
+			(@doc "Start the service team before returning the pool."))
+
+		(fn open-lazy-pool (params (limit u32) (capacity u32)) (returns (optional Pool))
+			(@doc "Defer service creation until the first reservation.")))
+
+	(trait ReceiptFactory
+		(@doc "Associate a completion queue with its originating pool.")
+		(type Pool)
+		(type ReceiptQueue)
+
+		(fn receipt-queue (params (pool &Pool)) (returns (optional ReceiptQueue))
+			(@doc "Create an empty queue for keyed results from this pool.")))
+
+	(trait ThreadFactory
+		(@doc "Bind a scalar callback to dedicated thread operations.")
+		(type Thread)
+
+		(fn spawn (params (input i32)) (returns Thread)
+			(@doc "Launch the callback and return its join handle."))
+
+		(fn try-spawn (params (input i32)) (returns (optional Thread))
+			(@doc "Return no handle if the thread cannot start."))
+
+		(fn spawn-join (params (input i32)) (returns i32)
+			(@doc "Run the callback on a dedicated thread and wait for its result."))
+
+		(fn try-spawn-join (params (input i32)) (returns (optional i32))
+			(@doc "Report launch failure without requiring the caller to join a handle.")))
+
+	(trait BatchFactory
+		(@doc "Apply a scalar callback with bounded concurrency.")
+
+		(fn map (params (inputs &[]i32) (width u32)) (returns (optional []i32))
+			(@doc "Return results in input order when the whole batch succeeds.")))
+
+	(trait PermitOperations
+		(@doc "Consume a reserved slot to obtain a result receipt.")
+		(type Receipt)
+
+		(fn spawn (params (self Self) (input i32)) (returns Receipt)
+			(@doc "Commit the reserved input and return its receipt."))
+
+		(fn try-spawn (params (self Self) (input i32)) (returns (optional Receipt))
+			(@doc "Report submission failure without leaving a live permit.")))
+
+	(trait Join
+		(@doc "Consume a handle to collect one scalar result.")
+
+		(fn join (params (self Self)) (returns i32)
+			(@doc "Wait for completion and return the callback's value.")))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../test/assert/core" (only assert))
+		(use wove-file "./pool" (only (type Pool) (type Receipt) (type (as Completions ReceiptQueue)) open_pool open_lazy_pool completions reserve_wait try_submit_on pop_ready pending_count receipt_key join))
+
+		(impl PoolFactory Worker
+			(@doc "Exercise pool construction through the Worker namespace.")
+			(type Pool Pool)
+
+			(fn open-pool
+				(@doc "Bind eager construction to the pool implementation.")
+				open_pool)
+
+			(fn open-lazy-pool
+				(@doc "Select on-demand startup for the receipt test.")
+				open_lazy_pool))
+
+		(impl ReceiptFactory Worker
+			(@doc "Use the same pool type for construction and receipt collection.")
+			(type Pool Pool)
+			(type ReceiptQueue ReceiptQueue)
+
+			(fn receipt-queue
+				(@doc "Attach the queue to the supplied pool.")
+				completions))
+
+		(impl Pool
+			(@doc "Expose blocking admission on the test pool.")
+
+			(fn reserve-wait
+				(@doc "Wait for a slot before submitting the keyed input.")
+				reserve_wait))
+
+		(impl ReceiptQueue
+			(@doc "Exercise completion order independently of submission keys.")
+
+			(fn push
+				(@doc "Apply the doubling callback to each keyed submission.")
+				(specialize try_submit_on double))
+
+			(fn pending-count
+				(@doc "Observe how many results remain uncollected.")
+				pending_count)
+
+			(fn pop-ready
+				(@doc "Remove the next completed receipt.")
+				pop_ready))
+
+		(impl Receipt
+			(@doc "Expose the submission identity before consuming the receipt.")
+
+			(fn key
+				(@doc "Read the key preserved by the worker.")
+				receipt_key))
+
+		(impl Join Receipt
+			(@doc "Use the scalar receipt as a consuming join handle.")
+
+			(fn join
+				(@doc "Collect the scalar through the shared join contract.")
+				join))
+
+		(fn double (params (number i32)) (returns i32)
+			(@doc "Produce a recognizable result for the keyed submission.")
+			(body
+				(return (:mul number 2i32))))
+
+		(fn keyed_receipt_round_trip (params) (returns void)
+			(@doc "Verify key preservation, consuming join and removal from the pending count.")
+			(@pragma (test))
+			(body
+				(let owner (Worker:open-lazy-pool 2u32 1u32))
+				(call assert owner.some? "open a lazy pool")
+				(let pool (move owner.unwrap))
+				(let queue (Worker:receipt-queue &pool))
+				(call assert queue.some? "create a receipt queue")
+				(let-mut pending (move queue.unwrap))
+				(let permit pool.reserve-wait)
+				(call assert permit.some? "reserve a slot")
+				(call assert (pending.push (move permit.unwrap) 7u32 21i32) "accept keyed work")
+				(let ready pending.pop-ready)
+				(call assert ready.some? "collect a ready receipt")
+				(let receipt (move ready.unwrap))
+				(call assert (:eq? receipt.key 7u32) "preserve the submitted key")
+				(call assert (:eq? (move receipt).join 42i32) "join returns the callback result")
+				(call assert (:eq? pending.pending-count 0u32) "collection removes the receipt")))))

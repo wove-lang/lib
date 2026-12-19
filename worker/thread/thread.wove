@@ -3,64 +3,162 @@
 	(@license "SPDX-License-Identifier: MIT OR Apache-2.0")
 	(@doc "Run checked operations on dedicated native threads.")
 
-	(bridge c-header "./wove_thread.h"
+	(use c-header "<pthread.h>" (only (type Joinable) PTHREAD_CANCEL_DISABLE pthread_create pthread_join pthread_setcancelstate))
+	(use c-header "<stdlib.h>" (only abort))
 
-		(type Handle
-			(@doc "Own one join right. Dropping the owner waits for completion.")
-			(@pragma (c-ext-owned (drop wove_thread_join)))
-			(c-type "WoveThread *"))
-
-		(fn wove_thread_start (params (run (fn-type (params i32) (returns i32))) (input i32)) (returns Handle)
-			(@pragma (c-ext-callback-thread run)))
-
-		(fn wove_thread_invoke (generic (type T)) (params (run (fn-type (params (mut
-								(@pragma (c-ext-void-ptr))
-								T)) (returns void))) (frame (mut
-						(@pragma (c-ext-void-ptr))
-						T))) (returns bool)
-			(@pragma (c-ext-callback-thread run) (c-ext-callback-source run (object frame))))
-
-		(fn wove_thread_join (params (thread Handle)) (returns i32)))
-
-	(use c-header "./wove_thread.h" (only (type Handle) wove_thread_start wove_thread_join wove_thread_invoke))
+	(struct ScalarCall
+		(@doc "The worker replaces the input with its result before the coordinator reads it.")
+		(fields
+			(value i32)
+			(completed bool)))
 
 	(struct Thread
-		(@doc "Hold the unique join right until collection or scope exit.")
+		(@doc "Hold one transferable join right and the stable storage of its operation.")
+		(@pragma (drop dispose) (retain id frames))
 		(fields
-			(handle Handle)))
+			(id Joinable)
+			(frames []ScalarCall)))
+
+	(fn dispose (params (thread (mut Thread))) (returns void)
+		(@doc "Protect the sole join right until the worker has stopped accessing the frame.")
+		(body
+			(let-mut previous 0i32)
+			(let-mut scratch 0i32)
+
+			(if (:nez? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
+				(@doc "Protect the join until the retained frame can be released.")
+				(then (call abort)))
+
+			(if (:nez? (call pthread_join thread/id null))
+				(@doc "A failed join cannot prove the thread stopped using its frame.")
+				(then (call abort)))
+
+			(let result thread/frames[0u32])
+
+			(if result/completed.not?
+				(@doc "Native code can terminate a thread without returning through the callback.")
+				(then (call abort)))
+
+			(if (:nez? (call pthread_setcancelstate previous (&mut scratch)))
+				(@doc "Restore cancellation only after checking the completed result.")
+				(then (call abort)))))
+
+	(fn spawn (generic (fn Run (fn-type (params i32) (returns i32)))) (params (input i32)) (returns Thread)
+		(@doc "Require successful launch. Use try_spawn to handle refusal.")
+		(body
+			(let started (call (specialize try_spawn Run) input))
+			(return (move started.unwrap))))
 
 	(fn try_spawn (generic (fn Run (fn-type (params i32) (returns i32)))) (params (input i32)) (returns (optional Thread))
-		(@doc "Copy the input into independent native storage. A failed launch leaves no thread to collect.")
+		(@doc "Allocate a stable frame before launch. Transfer it only after the worker accepts it.")
 		(body
-			(let handle (call wove_thread_start (fn-ref Run) input))
+			(let storage ([]:try-alloc ScalarCall 1u32))
 
-			(if (owner:is-null handle)
-				(@doc "An unsuccessful native start returns no join right.")
+			(if storage.none?
+				(@doc "Refuse launch before creating a thread without a stable input slot.")
 				(then (return (optional:none Thread))))
 
-			(return (optional:some (struct:new Thread (handle (move handle)))))))
+			(let-mut frames (move storage.unwrap))
+			(:set frames 0u32 (struct:new ScalarCall (value input) (completed false)))
+			(let-mut id (struct:alloc Joinable))
+
+			(if
+				(:not-eqz?
+					(call pthread_create
+						(&mut id) null
+						(fn-ref
+							(specialize
+								protected_entry
+								ScalarCall
+								(fn-ref (specialize apply_scalar Run))))
+						(&mut frames[0u32])))
+				(@doc "Release the unclaimed frame when no thread was created.")
+				(then (return (optional:none Thread))))
+
+			(return (optional:some (struct:new Thread (id id) (frames (move frames)))))))
 
 	(fn join (params (thread Thread)) (returns i32)
-		(@doc "Consume a successfully started thread and collect its result exactly once.")
+		(@doc "Moving the retained array synchronizes with the worker before reading its result.")
 		(body
-			(let handle (move thread/handle))
-			(return (call wove_thread_join (move handle)))))
+			(let frames (move thread/frames))
+			(let result frames[0u32])
+			(return result/value)))
+
+	(fn apply_scalar (generic (fn Run (fn-type (params i32) (returns i32)))) (params (slot (mut ScalarCall))) (returns void)
+		(@doc "The entry has exclusive access until the coordinator joins.")
+		(body
+			(set slot/value (call Run slot/value))
+			(set slot/completed true)))
+
+	(fn spawn_join (generic (fn Run (fn-type (params i32) (returns i32)))) (params (input i32)) (returns i32)
+		(@doc "Require successful launch. Use try_spawn_join to handle refusal.")
+		(body
+			(let started (call (specialize try_spawn_join Run) input))
+			(return started.unwrap)))
 
 	(fn try_spawn_join (generic (fn Run (fn-type (params i32) (returns i32)))) (params (input i32)) (returns (optional i32))
-		(@doc "Start a dedicated thread and collect its result before returning.")
+		(@doc "Keep the slot on the stack because the join finishes before this call returns.")
 		(body
-			(let pending (call (specialize try_spawn Run) input))
+			(let-mut slot (struct:new ScalarCall (value input) (completed false)))
 
-			(if (optional:none? pending)
+			(if
+				(:not?
+					(call (specialize try_run ScalarCall (fn-ref (specialize apply_scalar Run)))
+						(&mut slot)))
 				(@doc "Preserve launch failure separately from every possible signed result.")
 				(then (return (optional:none i32))))
 
-			(return (optional:some (call join (move (optional:unwrap pending)))))))
+			(return (optional:some slot/value))))
+
+	(fn protected_entry (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (frame (mut T))) (returns void)
+		(@doc "New threads start with cancellation enabled. Protect the operation independently of the caller.")
+		(body
+			(let-mut previous 0i32)
+			(let-mut scratch 0i32)
+
+			(if (:not-eqz? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
+				(@doc "Disable cancellation in the new thread before invoking user code.")
+				(then (call abort)))
+
+			(call Run (&mut frame))
+
+			(if (:not-eqz? (call pthread_setcancelstate previous (&mut scratch)))
+				(@doc "Restore the entry state once the callback no longer needs the frame.")
+				(then (call abort)))))
 
 	(fn try_run (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (frame (mut T))) (returns bool)
-		(@doc "Lend the record to one worker until completion. A failed launch leaves it untouched.")
+		(@doc "Lend the record until a successful join. Restore the caller's state after refusal or synchronization.")
 		(body
-			(return (call (specialize wove_thread_invoke T) (fn-ref Run) (&mut frame)))))
+			(let-mut previous 0i32)
+			(let-mut scratch 0i32)
+
+			(if (:not-eqz? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
+				(@doc "Keep the caller alive throughout the exclusive loan.")
+				(then (call abort)))
+
+			(let-mut slot (struct:alloc Joinable))
+
+			(if
+				(:not-eqz?
+					(call pthread_create
+						(&mut slot) null (fn-ref (specialize protected_entry T Run)) (&mut frame)))
+				(@doc "Creation failed before the worker took the frame. Restore the caller's state so it can recover the original job.")
+				(then
+					(if (:not-eqz? (call pthread_setcancelstate previous (&mut scratch)))
+						(@doc "Restore the caller's state immediately when no loan was taken.")
+						(then (call abort)))
+
+					(return false)))
+
+			(if (:not-eqz? (call pthread_join slot null))
+				(@doc "The worker may still hold the frame after a failed join. Returning would let the caller reuse live storage.")
+				(then (call abort)))
+
+			(if (:not-eqz? (call pthread_setcancelstate previous (&mut scratch)))
+				(@doc "Allow cancellation again only after the worker has joined.")
+				(then (call abort)))
+
+			(return true)))
 
 	(struct Invocation
 		(@doc "Hold one job until launch succeeds, then one result until collection.")
@@ -73,39 +171,43 @@
 		(@doc "Pass the removed value directly and initialize a result slot without copying an owner or moving a scalar.")
 		(body
 			(let-mut result ([]:alloc R 1u32))
-			([]:set result 0u32 (call Run ([]:remove frame/jobs 0u32)))
+			(:set result 0u32 (call Run (:remove frame/jobs 0u32)))
 			(set frame/results (move result))))
 
 	(fn invoke_owned (generic (type T Send) (type R Send) (fn Run (fn-type (params T) (returns R)))) (params (job T)) (returns (specialize Invocation T R))
 		(@doc "Join before returning. A refused launch returns the original job in the same frame.")
 		(body
 			(let-mut jobs ([]:alloc T 0u32))
-			([]:push jobs (move job))
+			(:push jobs (move job))
 			(let-mut frame
 				(struct:new (specialize Invocation T R)
 					(jobs (move jobs)) (results ([]:alloc R 0u32))))
 			(let started
-				(call (specialize wove_thread_invoke (specialize Invocation T R))
-					(fn-ref (specialize deliver T R Run)) (&mut frame)))
+				(call
+					(specialize
+						try_run
+						(specialize Invocation T R)
+						(fn-ref (specialize deliver T R Run)))
+					(&mut frame)))
 			(return (move frame))))
 
 	(fn completed (generic (type T Send) (type R Send)) (params (frame &(specialize Invocation T R))) (returns bool)
 		(@doc "Even a zero-length array returned by the handler occupies one result slot.")
 		(body
 			(let values &frame/results)
-			(return (u32:not-eqz? ([]:len values)))))
+			(return (u32:not-eqz? values.len))))
 
 	(fn take_result (generic (type T Send) (type R Send)) (params (frame (specialize Invocation T R))) (returns R)
 		(@doc "Consume a completed invocation and transfer its only result.")
 		(body
 			(let-mut values (move frame/results))
-			(return ([]:remove values 0u32))))
+			(return (:remove values 0u32))))
 
 	(fn take_job (generic (type T Send) (type R Send)) (params (frame (specialize Invocation T R))) (returns T)
 		(@doc "Recover the unchanged input after a launch refusal.")
 		(body
 			(let-mut jobs (move frame/jobs))
-			(return ([]:remove jobs 0u32))))
+			(return (:remove jobs 0u32))))
 
 	(group
 		(@pragma (cfg test))
@@ -113,10 +215,12 @@
 		(use wove-file "../../test/assert/core" (only assert))
 
 		(fn double_value (params (input i32)) (returns i32)
+			(@doc "Produce a distinct result for the join test.")
 			(body
 				(return (:mul input 2i32))))
 
 		(fn join_returns_handler_value (params) (returns void)
+			(@doc "Verify that joining retrieves the handler's return value.")
 			(@pragma (test))
 			(body
 				(let ticket (call (specialize try_spawn double_value) 21i32))
