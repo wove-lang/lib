@@ -5,21 +5,28 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 
 # Reusable worker pools
 
-Import `worker/pool` by directory and add `--cflag=-Ivendor/wove-lib/worker/pool --cflag=-pthread`
-when building from the project root with `lib` mapped to `vendor/wove-lib`.
+Import `lib:worker/pool` and build with `--cflag=-pthread`. Run the inline tests with `make test`.
 
 ```lisp
-(use wove-lib "lib:worker/pool" (only open_lazy_pool try_map_on))
+(use wove-lib "lib:worker" (only (type Worker) (type PoolFactory)))
+(use wove-lib "lib:worker/pool" (only (type Pool) open_pool open_lazy_pool try_map_on))
+
+(impl PoolFactory Worker
+    (type Pool Pool)
+    (fn open-pool open_pool)
+    (fn open-lazy-pool open_lazy_pool))
+
+(impl Pool (fn map (specialize try_map_on double)))
 
 (fn double (params (value i32)) (returns i32)
     (body (return (:mul value 2i32))))
 
 (fn example (params (inputs &[]i32)) (returns (optional []i32))
     (body
-        (let owner (call open_lazy_pool 4u32 2u32))
+        (let owner (Worker:open-lazy-pool 4u32 2u32))
         (if owner.none? (then (return (optional:none []i32))))
         (let pool (move owner.unwrap))
-        (return (call (specialize try_map_on double) &pool &inputs 6u32))))
+        (return (pool.map &inputs 6u32))))
 ```
 
 The example allows four running jobs and two waiting slots. The map keeps
@@ -27,6 +34,18 @@ up to six outstanding receipts, refilling as jobs finish. Each operation
 gets a copy of one input. Results retain input order. Zero width or failed
 admission returns `none` after draining accepted work. Empty input with
 positive width starts no service.
+
+## Keyed completions
+
+Bind `Worker:receipt-queue` to `completions` using `ReceiptFactory`.
+A queue belongs to one pool. Its `push` operation binds a specialization of
+`try_submit_on` and accepts a moved permit, a caller-supplied key and an
+input. A rejected submission leaves the queue unchanged.
+
+Bind `join-all` to `join_all` to drain a keyed queue in completion order.
+Each `Completion` holds the original `key` and its result in `value`.
+Draining an empty queue returns an empty array. Use the ordered map or
+the [dedicated thread queue](../queue/queue.wove) for submission order.
 
 ## Lending records
 
@@ -39,12 +58,11 @@ For one writable `Send` record, use
 `(call (specialize try_run_on Frame step) &pool (&mut frame))`.
 The operation takes `(mut Frame)` and returns `void`. A successful call waits
 for the service to finish. A refused call returns false and leaves the
-frame untouched. This uses a single stack slot in the same dispatcher.
+frame untouched. A scoped claim keeps the original frame in place until the service releases it.
 
 Use `(call (specialize for_each_on Item step) &pool (&mut items) 4u32)`
-to update disjoint inline records. The library measures the first record
-with a shared loan and lends each writable element to one invocation.
-The record must satisfy `Send` and `Sync` and contain no owning fields.
+to update disjoint records. Each successful claim lends one initialized
+element to a service. The record must satisfy `Send` and can own arrays.
 An empty slice or a zero window returns zero. The return value counts
 the completed prefix, so a caller can resume at the first unprocessed
 index after an admission failure. Each accepted operation finishes
@@ -77,17 +95,9 @@ observes. `pop_ready` waits for any member and returns an optional receipt,
 empty only when the collection is empty. Read `receipt_key` before joining.
 Dropping the collection waits for its remaining jobs.
 
-The POSIX scheduler and callback adapter live beside the module. The compiler
-checks submitted handlers and their callees through `c-ext-callback-thread`.
-
-## Ordered owned jobs
-
-Use `(call (specialize try_map_owned_on Config Job Result run) &pool &config (move jobs) width)`
-for a handler taking `&Config` and a consumed `Job`. The context must be
-`Sync`. Jobs and results must be `Send`. A successful call returns a present
-array in input order. The call consumes the input even on failure. If a
-range cannot be admitted, the pool drains accepted work and releases partial
-results before returning `none`.
+The scheduler uses the pthread bindings directly. A pool can accept jobs
+of different types because each submission carries its own operation and
+owned input. Receipts retain the concrete result type.
 
 ## Owned frames
 

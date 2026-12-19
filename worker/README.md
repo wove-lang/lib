@@ -6,32 +6,63 @@ SPDX-License-Identifier: MIT OR Apache-2.0
 # Workers
 
 Use a [reusable pool](pool/README.md) for bounded admission and keyed completions.
-Use a dedicated thread for one operation, a queue for ordered batches or
-a transfer for owned jobs. The examples assume the `lib` path in
-`wovec.jsonc` points to `vendor/wove-lib`. Run `make test` from the library
-root to exercise all four modules.
+The compiler shares one lazy pool across compilation and linking.
+
+## Operations
+
+Import the [contracts](worker.wove) and bind the operations used by your
+module. `Worker` is an empty struct for type-qualified calls. All handles
+come from the concrete modules. A binding selects one callback at compile
+time. Use distinct method names for additional callbacks on the same type.
+
+| Receiver | Operations |
+| --- | --- |
+| `Worker` | `spawn`, `try-spawn`, `spawn-join`, `try-spawn-join`, `open-pool`, `open-lazy-pool`, `receipt-queue`, `map` |
+| `Pool` | `try-close`, `try-reserve`, `reserve-wait`, `map`, `for-each` |
+| `Permit` | `spawn`, `try-spawn` |
+| `Thread` | `join` |
+| `Receipt` | `join`, `key` |
+| `ReceiptQueue` (an alias for `Completions`) | `push`, `ready?`, `pending-count`, `pop-ready`, `join-all` |
+
+The [pool example](pool/README.md) shows constructor and map bindings.
+For example, `((move slot).spawn 21i32)`
+consumes a permit. Read `receipt.key` before `(move receipt).join` consumes
+the receipt. The `try-spawn` and `try-spawn-join` methods return an optional.
+The corresponding required launches trap on refusal.
 
 ## Dedicated threads
 
-Import `worker/thread` by directory from a Wove source file. Each successful
+Import `lib:worker/thread` by directory from a Wove source file. Each successful
 `try_spawn` starts one POSIX thread. The operation must be an ordinary Wove
 function with one `i32` input and an `i32` result.
 
 ```lisp
-(use wove-lib "lib:worker/thread" (only try_spawn join))
+(use wove-lib "lib:worker" (only (type Worker) (type ThreadFactory) (type Join)))
+(use wove-lib "lib:worker/thread" (only (type Thread) spawn try_spawn spawn_join try_spawn_join join))
+
+(impl ThreadFactory Worker
+    (type Thread Thread)
+    (fn spawn (specialize spawn double))
+    (fn try-spawn (specialize try_spawn double))
+    (fn spawn-join (specialize spawn_join double))
+    (fn try-spawn-join (specialize try_spawn_join double)))
+
+(impl Join Thread (fn join join))
 
 (fn double (params (number i32)) (returns i32)
     (body (return (:mul number 2i32))))
 
 (fn example (params) (returns i32)
     (body
-        (let pending (call (specialize try_spawn double) 21i32))
+        (let pending (Worker:try-spawn 21i32))
         (if pending.none? (then (return -1i32)))
-        (return (call join (move pending.unwrap)))))
+        (let thread (move pending.unwrap))
+        (return (move thread).join)))
 ```
 
 From the repository root, build a consumer with
-`build/wovec build main.wove --cflag=-Ivendor/wove-lib/worker/thread --cflag=-pthread`.
+`build/wovec build main.wove --cflag=-pthread`.
+Run the inline tests with `make test`.
 
 The callback receives a copy of the input and can finish before or after
 `try_spawn` returns. Allocation or launch failure produces `none`. A successful
@@ -46,11 +77,14 @@ need explicit thread-safe contracts. Unsafe shared state, indirect calls,
 and unproven native cleanup produce `thread.entry_effect`
 at the operation that prevents safe execution.
 
-The adjacent `wove_thread.h` owns the native frame, adapts the retained
-function address to the POSIX entry signature and waits before freeing the
-frame. For a caller-defined
-`Send` record, `try_run` lends the entire frame exclusively until join. A
-failed launch leaves the record unchanged.
+The asynchronous scalar handle retains a native join right with its heap
+array. Moving the array out joins the thread before reading the result.
+Dropping the handle performs the same join before freeing storage.
+For a caller-defined
+`Send` record, `try_run` calls the pthread bindings directly in Wove. It lends
+the record exclusively until join. The caller and entry each disable deferred
+cancellation and restore their own previous state. A failed launch leaves
+the record unchanged.
 
 ### Owned calls
 
@@ -72,11 +106,13 @@ outcome. Dropping it releases whichever value it holds.
 
 ## Blocking calls and batches
 
-For a single result, import `try_spawn_join` from `worker/thread`.
+For a single result, import `try_spawn_join` from `lib:worker/thread`.
 `(call (specialize try_spawn_join double) 21i32)` waits for the thread and
-returns `some(42)`. A failed launch returns `none`.
+returns `some(42)`. A failed launch returns `none`. The caller lends a stack
+slot to the thread through `try_run` until the join completes. This path
+requires no heap allocation for a thread handle.
 
-Import `worker/queue` for several outstanding jobs. Each submission can
+Import `lib:worker/queue` for several outstanding jobs. Each submission can
 choose a different operation with the same scalar signature.
 
 ```lisp
@@ -106,8 +142,7 @@ finish before the call returns and their partial results are discarded.
 
 ## Asynchronous owned frames
 
-Import `worker/transfer` and compile with `--cflag=-Ivendor/wove-lib/worker/transfer`,
-`--cflag=-Ivendor/wove-lib/worker/thread` and `--cflag=-pthread`.
+Import `lib:worker/transfer` by directory and compile with `--cflag=-pthread`.
 Define a `Send` record with only owned dynamic array fields and a handler
 taking that record by mutable reference and returning void.
 
