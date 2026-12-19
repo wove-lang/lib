@@ -24,10 +24,15 @@
 		(body
 			(let-mut previous 0i32)
 			(let-mut scratch 0i32)
+
 			(if (:nez? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
+				(@doc "Protect the join until the retained frame can be released.")
 				(then (call abort)))
+
 			(if (:nez? (call pthread_join thread/id null))
+				(@doc "A failed join cannot prove the thread stopped using its frame.")
 				(then (call abort)))
+
 			(let result thread/frames[0u32])
 
 			(if result/completed.not?
@@ -35,6 +40,7 @@
 				(then (call abort)))
 
 			(if (:nez? (call pthread_setcancelstate previous (&mut scratch)))
+				(@doc "Restore cancellation only after checking the completed result.")
 				(then (call abort)))))
 
 	(fn spawn (generic (fn Run (fn-type (params i32) (returns i32)))) (params (input i32)) (returns Thread)
@@ -47,11 +53,15 @@
 		(@doc "Allocate a stable frame before launch. Transfer it only after the worker accepts it.")
 		(body
 			(let storage ([]:try-alloc ScalarCall 1u32))
+
 			(if (optional:none? storage)
+				(@doc "Refuse launch before creating a thread without a stable input slot.")
 				(then (return (optional:none Thread))))
+
 			(let-mut frames (move (optional:unwrap storage)))
 			([]:set frames 0u32 (struct:new ScalarCall (value input) (completed false)))
 			(let-mut id (struct:alloc Joinable))
+
 			(if
 				(i32:not-eqz?
 					(call pthread_create
@@ -62,7 +72,9 @@
 								ScalarCall
 								(fn-ref (specialize apply_scalar Run))))
 						(&mut frames[0u32])))
+				(@doc "Release the unclaimed frame when no thread was created.")
 				(then (return (optional:none Thread))))
+
 			(return (optional:some (struct:new Thread (id id) (frames (move frames)))))))
 
 	(fn join (params (thread Thread)) (returns i32)
@@ -103,10 +115,15 @@
 		(body
 			(let-mut previous 0i32)
 			(let-mut scratch 0i32)
+
 			(if (i32:not-eqz? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
+				(@doc "Disable cancellation in the new thread before invoking user code.")
 				(then (call abort)))
+
 			(call Run (&mut frame))
+
 			(if (i32:not-eqz? (call pthread_setcancelstate previous (&mut scratch)))
+				(@doc "Restore the entry state once the callback no longer needs the frame.")
 				(then (call abort)))))
 
 	(fn try_run (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (frame (mut T))) (returns bool)
@@ -114,8 +131,11 @@
 		(body
 			(let-mut previous 0i32)
 			(let-mut scratch 0i32)
+
 			(if (i32:not-eqz? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
+				(@doc "Keep the caller alive throughout the exclusive loan.")
 				(then (call abort)))
+
 			(let-mut slot (struct:alloc Joinable))
 
 			(if
@@ -125,7 +145,9 @@
 				(@doc "Creation failed before the worker took the frame. Restore the caller's state so it can recover the original job.")
 				(then
 					(if (i32:not-eqz? (call pthread_setcancelstate previous (&mut scratch)))
+						(@doc "Restore the caller's state immediately when no loan was taken.")
 						(then (call abort)))
+
 					(return false)))
 
 			(if (i32:not-eqz? (call pthread_join slot null))
@@ -133,7 +155,9 @@
 				(then (call abort)))
 
 			(if (i32:not-eqz? (call pthread_setcancelstate previous (&mut scratch)))
+				(@doc "Allow cancellation again only after the worker has joined.")
 				(then (call abort)))
+
 			(return true)))
 
 	(struct Invocation

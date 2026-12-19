@@ -41,16 +41,22 @@
 		(@doc "Start all services or return an empty owner after joining the started prefix.")
 		(body
 			(let value (call open_team limit capacity true))
+
 			(if value.none?
+				(@doc "Return an eager pool only after all requested services start.")
 				(then (return (optional:none Pool))))
+
 			(return (optional:some (Pool:new (inner (move value.unwrap)))))))
 
 	(fn open_lazy_pool (params (limit u32) (capacity u32)) (returns (optional Pool))
 		(@doc "Allocate services as reservations arrive, up to the requested limit.")
 		(body
 			(let value (call open_team limit capacity false))
+
 			(if value.none?
+				(@doc "Propagate a refused inbox without constructing a lazy pool.")
 				(then (return (optional:none Pool))))
+
 			(return (optional:some (Pool:new (inner (move value.unwrap)))))))
 
 	(fn try_close (params (pool (mut Pool))) (returns bool)
@@ -62,16 +68,22 @@
 		(@doc "Take one waiting slot immediately or return an empty permit.")
 		(body
 			(let value (call reserve &pool/inner false))
+
 			(if value.none?
+				(@doc "Leave the caller free to retry when no slot is immediately available.")
 				(then (return (optional:none Permit))))
+
 			(return (optional:some (Permit:new (inner (move value.unwrap)))))))
 
 	(fn reserve_wait (params (pool &Pool)) (returns (optional Permit))
 		(@doc "Wait for a queued job to start if that can free a slot.")
 		(body
 			(let value (call reserve &pool/inner true))
+
 			(if value.none?
+				(@doc "Stop waiting when the pool cannot grant a permit.")
 				(then (return (optional:none Permit))))
+
 			(return (optional:some (Permit:new (inner (move value.unwrap)))))))
 
 	(fn spawn_on (generic (fn Run (fn-type (params i32) (returns i32)))) (params (permit Permit) (input i32)) (returns Receipt)
@@ -84,8 +96,11 @@
 		(@doc "Consume one reservation and return the sole join right or an empty receipt.")
 		(body
 			(let value (call (specialize spawn Run) (move permit/inner) input))
+
 			(if (optional:none? value)
+				(@doc "A failed launch leaves no result to join.")
 				(then (return (optional:none Receipt))))
+
 			(return (optional:some (struct:new Receipt (inner (move (optional:unwrap value))))))))
 
 	(fn join (params (receipt Receipt)) (returns i32)
@@ -97,8 +112,11 @@
 		(@doc "Create an independent collection that owns its jobs through completion.")
 		(body
 			(let value (call create &pool/inner))
+
 			(if value.none?
+				(@doc "Only expose a queue backed by a live completion group.")
 				(then (return (optional:none Completions))))
+
 			(return (optional:some (Completions:new (inner (move value.unwrap)))))))
 
 	(fn try_submit_on (generic (fn Run (fn-type (params i32) (returns i32)))) (params (pending (mut Completions)) (permit Permit) (key u32) (input i32)) (returns bool)
@@ -121,8 +139,11 @@
 		(@doc "Wait for any member or return an empty receipt for an empty collection.")
 		(body
 			(let value (call pop (&mut pending/inner)))
+
 			(if value.none?
+				(@doc "An empty queue cannot yield a keyed receipt.")
 				(then (return (optional:none Receipt))))
+
 			(return (optional:some (Receipt:new (inner (move value.unwrap)))))))
 
 	(struct Completion
@@ -189,8 +210,11 @@
 		(@doc "Transfer one independent frame to a reserved pool slot, keeping the caller's original value on refusal.")
 		(body
 			(let value (call (specialize start T Run) (move permit/inner) (&mut frame)))
+
 			(if (optional:none? value)
+				(@doc "Keep the caller's frame intact when the pool refuses the transfer.")
 				(then (return (optional:none (specialize Task T)))))
+
 			(return
 				(optional:some
 					(struct:new (specialize Task T) (inner (move (optional:unwrap value))))))))
@@ -204,8 +228,11 @@
 		(@doc "Bind an independent collection to the pool that supplies its permits.")
 		(body
 			(let value (call (specialize make_group T) &pool/inner))
+
 			(if (optional:none? value)
+				(@doc "Require a result cell before accepting owned frames into a group.")
 				(then (return (optional:none (specialize TaskGroup T)))))
+
 			(return
 				(optional:some
 					(struct:new (specialize TaskGroup T) (inner (move (optional:unwrap value))))))))
@@ -231,8 +258,11 @@
 		(@doc "Wait for the next completion unless the collection is empty.")
 		(body
 			(let value (call (specialize take T) (&mut pending/inner)))
+
 			(if (optional:none? value)
+				(@doc "An empty group has no owned frame to collect.")
 				(then (return (optional:none (specialize Task T)))))
+
 			(return
 				(optional:some
 					(struct:new (specialize Task T) (inner (move (optional:unwrap value))))))))
@@ -275,11 +305,14 @@
 				(let opened (call open_lazy_pool 4u32 1u32))
 				(let-mut pool (move opened.unwrap))
 				(let-mut counter (Counter:new (value 40u32)))
+
 				(for (let i) (range 0u32 2u32)
+					(@doc "Reuse the same record immediately after each exclusive loan ends.")
 					(body
 						(call assert
 							(call (specialize try_run_on Counter increment) &pool (&mut counter))
 							"lend the same record again after completion")))
+
 				(call assert
 					(:eq? counter/value 42u32) "return both updates before leaving the scope")
 				(call assert (call try_close (&mut pool)) "close after returning the record")
@@ -300,16 +333,21 @@
 				(let-mut bias ([]u32:alloc 2u32))
 				(:set bias 1u32 40u32)
 				(let-mut jobs ([]u32:alloc 5u32))
+
 				(for (let i) (range 0u32 jobs.len)
+					(@doc "Make each source position distinguishable in the mapped result.")
 					(body
 						(:set jobs i i)))
+
 				(let mapped
 					(call (specialize try_map_owned_on []u32 u32 u32 add_bias)
 						&pool &bias[1u32..2u32] (move jobs) 2u32))
 				(call assert mapped.none?.not? "map with shared subrange")
 				(let result (move mapped.unwrap))
 				(call assert (:eq? result.len 5u32) "retain partial final range")
+
 				(for (let i) (range 0u32 result.len)
+					(@doc "Detect a reordered job even in the final partial range.")
 					(body
 						(call assert
 							(:eq? result[i] (:add 40u32 i))

@@ -45,25 +45,40 @@
 	(fn publish (generic (type T Send)) (params (cell &(specialize Cell T)) (slot (mut (specialize Buffer T)))) (returns bool)
 		(body
 			(if (i32:not-eqz? (call pthread_mutex_lock (&mut cell/lock)))
+				(@doc "Serialize result transfer with consumers removing completed frames.")
 				(then (call abort)))
+
 			(let ok (call (specialize transfer T) (&mut cell/data) (&mut slot)))
+
 			(if (i32:not-eqz? (call pthread_cond_signal (&mut cell/changed)))
+				(@doc "Wake a waiting consumer only after the result is in its cell.")
 				(then (call abort)))
+
 			(if (i32:not-eqz? (call pthread_mutex_unlock (&mut cell/lock)))
+				(@doc "Make the completed frame visible before the producer exits.")
 				(then (call abort)))
+
 			(return ok)))
 
 	(fn receive (generic (type T Send)) (params (cell &(specialize Cell T)) (slot (mut (specialize Buffer T)))) (returns bool)
 		(body
 			(if (i32:not-eqz? (call pthread_mutex_lock (&mut cell/lock)))
+				(@doc "Lock the result cell before inspecting its queue.")
 				(then (call abort)))
+
 			(while (call (specialize waiting T) (&mut cell/data))
+				(@doc "Recheck availability on every wakeup before removing a frame.")
 				(body
 					(if (i32:not-eqz? (call pthread_cond_wait (&mut cell/changed) (&mut cell/lock)))
+						(@doc "Wait with the cell unlocked so the producer can publish.")
 						(then (call abort)))))
+
 			(let ok (call (specialize take T) (&mut cell/data) (&mut slot)))
+
 			(if (i32:not-eqz? (call pthread_mutex_unlock (&mut cell/lock)))
+				(@doc "Release the cell after moving the result into consumer storage.")
 				(then (call abort)))
+
 			(return ok)))
 
 	(struct Task
@@ -83,14 +98,21 @@
 		(@doc "Keep cancellation disabled while the calling thread owns the lock or waits on the condition.")
 		(body
 			(if task/received
+				(@doc "A collected task must never wait for the same result twice.")
 				(then (return)))
+
 			(let-mut previous 0i32)
 			(let-mut scratch 0i32)
+
 			(if (i32:not-eqz? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
+				(@doc "Prevent cancellation from abandoning a task during collection.")
 				(then (call abort)))
+
 			(let received (call (specialize wait_for T) (&mut task)))
 			(set task/received received)
+
 			(if (i32:not-eqz? (call pthread_setcancelstate previous (&mut scratch)))
+				(@doc "Restore the caller's cancellation state after taking ownership.")
 				(then (call abort)))))
 
 	(fn dispose (generic (type T Send)) (params (task (mut (specialize Task T)))) (returns void)
@@ -102,25 +124,44 @@
 		(@doc "Reserve the first result and initialize both native owners before exposing the shared cell.")
 		(body
 			(let storage ([]:try-alloc (specialize Cell T) 1u32))
+
 			(if (optional:none? storage)
+				(@doc "Require a stable cell address before constructing the ticket.")
 				(then (return (optional:none (specialize Ticket T)))))
+
 			(let-mut cells (move (optional:unwrap storage)))
 			(let buffer ([]:try-alloc T 0u32))
+
 			(if (optional:none? buffer)
+				(@doc "Keep completed frames in storage owned by the shared cell.")
 				(then (return (optional:none (specialize Ticket T)))))
+
 			(let-mut items (move (optional:unwrap buffer)))
+
 			(if (bool:not? ([]:try-reserve items 1u32))
+				(@doc "Reserve the first result slot before any producer can start.")
 				(then (return (optional:none (specialize Ticket T)))))
+
 			(let-mut lock (native:try-alloc Mutex))
+
 			(if (owner:is-null lock)
+				(@doc "A missing mutex leaves the result queue unprotected.")
 				(then (return (optional:none (specialize Ticket T)))))
+
 			(let-mut changed (native:try-alloc Condition))
+
 			(if (owner:is-null changed)
+				(@doc "A receiver must have a condition to wait on before publication.")
 				(then (return (optional:none (specialize Ticket T)))))
+
 			(if (i32:not-eqz? (call pthread_mutex_init (&mut lock) null))
+				(@doc "Reject a ticket whose result lock could not be initialized.")
 				(then (return (optional:none (specialize Ticket T)))))
+
 			(if (i32:not-eqz? (call pthread_cond_init (&mut changed) null))
+				(@doc "Unwind the initialized lock if the wakeup condition fails.")
 				(then (return (optional:none (specialize Ticket T)))))
+
 			(let data (struct:new (specialize Buffer T) (items (move items))))
 			(let cell
 				(struct:new (specialize Cell T)
@@ -170,38 +211,59 @@
 		(@doc "Exchange the caller’s arrays only after every allocation needed for dispatch and collection has succeeded.")
 		(body
 			(let saved (struct:try-take T (&mut frame)))
+
 			(if (optional:none? saved)
+				(@doc "A refused exchange leaves every original field with the caller.")
 				(then (return (optional:none T))))
+
 			(let original (move (optional:unwrap saved)))
 			(return (optional:some (move original)))))
 
 	(fn start_on (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (permit Permit) (frame (mut T))) (returns (optional (specialize Task T)))
 		(body
 			(let created (call (specialize create T)))
+
 			(if (optional:none? created)
+				(@doc "Do not transfer the input without a matching result ticket.")
 				(then (return (optional:none (specialize Task T)))))
+
 			(let ticket (move (optional:unwrap created)))
 			(return (call (specialize dispatch T Run) (move ticket) (move permit) (&mut frame)))))
 
 	(fn dispatch (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (ticket (specialize Ticket T)) (permit Permit) (frame (mut T))) (returns (optional (specialize Task T)))
 		(body
 			(let storage ([]:try-alloc (specialize Envelope T) 1u32))
+
 			(if (optional:none? storage)
+				(@doc "Reserve the job envelope before moving any caller data.")
 				(then (return (optional:none (specialize Task T)))))
+
 			(let batch (move (optional:unwrap storage)))
 			(let buffer ([]:try-alloc T 1u32))
+
 			(if (optional:none? buffer)
+				(@doc "Provide an input slot for the original frame.")
 				(then (return (optional:none (specialize Task T)))))
+
 			(let-mut inputs (move (optional:unwrap buffer)))
 			(let output ([]:try-alloc T 0u32))
+
 			(if (optional:none? output)
+				(@doc "Allocate receiver storage before the irreversible transfer.")
 				(then (return (optional:none (specialize Task T)))))
+
 			(let-mut items (move (optional:unwrap output)))
+
 			(if (bool:not? ([]:try-reserve items 1u32))
+				(@doc "Ensure collection can accept its frame without a later allocation.")
 				(then (return (optional:none (specialize Task T)))))
+
 			(let saved (call (specialize capture T) (&mut frame)))
+
 			(if (optional:none? saved)
+				(@doc "Release the prepared buffers if empty replacement fields cannot be created.")
 				(then (return (optional:none (specialize Task T)))))
+
 			([]:set inputs 0u32 (move (optional:unwrap saved)))
 			(let job
 				(call (specialize package T Run) &permit/inbox &ticket (move batch) (move inputs)))

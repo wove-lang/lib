@@ -26,8 +26,11 @@
 	(fn make_frame (params (key u32) (input i32)) (returns (optional Frame))
 		(body
 			(let storage ([]Value:try-alloc 1u32))
+
 			(if storage.none?
+				(@doc "Reserve one slot to carry both the key and the scalar value.")
 				(then (return (optional:none Frame))))
+
 			(let-mut items (move storage.unwrap))
 			(:set items 0u32 (Value:new (key key) (number input)))
 			(return (optional:some (Frame:new (items (move items)))))))
@@ -42,14 +45,19 @@
 	(fn wrap (params (started (optional (specialize Task Frame)))) (returns (optional Receipt))
 		(body
 			(if started.none?
+				(@doc "Return a receipt only for a job that owns its input.")
 				(then (return (optional:none Receipt))))
+
 			(return (optional:some (Receipt:new (task (move started.unwrap)))))))
 
 	(fn try_spawn_on (generic (fn Run (fn-type (params i32) (returns i32)))) (params (permit Permit) (input i32)) (returns (optional Receipt))
 		(body
 			(let storage (call make_frame 0u32 input))
+
 			(if (optional:none? storage)
+				(@doc "Drop the permit if the scalar frame cannot be prepared.")
 				(then (return (optional:none Receipt))))
+
 			(let-mut frame (move (optional:unwrap storage)))
 			(let started
 				(call (specialize start_on Frame (fn-ref (specialize apply Run)))
@@ -67,15 +75,21 @@
 	(fn completions (params (pool &Pool)) (returns (optional Completions))
 		(body
 			(let created (call (specialize task_group Frame) &pool))
+
 			(if created.none?
+				(@doc "A scalar completion queue needs an underlying typed group.")
 				(then (return (optional:none Completions))))
+
 			(return (optional:some (Completions:new (group (move created.unwrap)))))))
 
 	(fn try_submit_on (generic (fn Run (fn-type (params i32) (returns i32)))) (params (pending (mut Completions)) (permit Permit) (key u32) (input i32)) (returns bool)
 		(body
 			(let storage (call make_frame key input))
+
 			(if (optional:none? storage)
+				(@doc "Keep the pending count unchanged if the keyed frame cannot be built.")
 				(then (return false)))
+
 			(let-mut frame (move (optional:unwrap storage)))
 			(return
 				(call (specialize submit_frame Frame (fn-ref (specialize apply Run)))
@@ -98,8 +112,11 @@
 		(@doc "Single receipts have key zero. A receipt taken from a group has already received its frame.")
 		(body
 			(let slots &receipt/task/slot/items)
+
 			(if (:eq? slots.len 0u32)
+				(@doc "Avoid indexing the empty replacement slot.")
 				(then (return 0u32)))
+
 			(return (call key &slots[0u32]))))
 
 	(fn key (params (frame &Frame)) (returns u32)

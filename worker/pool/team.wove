@@ -45,11 +45,17 @@
 		(@doc "Reserve the join slot before starting a service that can block.")
 		(body
 			(let n (call count &team/services))
+
 			(if (:try-reserve.not? team/services n.inc)
+				(@doc "Reserve storage for the join right before starting another service.")
 				(then (return false)))
+
 			(let started (call start_service &team/inbox))
+
 			(if started.none?
+				(@doc "Do not count a service that failed to start.")
 				(then (return false)))
+
 			(:push team/services (move started.unwrap))
 			(return true)))
 
@@ -57,7 +63,9 @@
 		(@doc "Only the coordinator lock is held. Dequeued work can finish and idle services can observe shutdown.")
 		(body
 			(let-mut n (call count &team/services))
+
 			(while n.nez?
+				(@doc "Remove each service once so its drop hook joins the thread.")
 				(body
 					(set n n.dec)
 					(let retired (:remove team/services n))))))
@@ -80,34 +88,50 @@
 	(fn shutdown (params (team (mut Team)) (force bool)) (returns bool)
 		(body
 			(let clear (call close_inbox &team/inbox force))
+
 			(if clear
+				(@doc "Only drain after the final permit has been resolved.")
 				(then (call drain (&mut team))))
+
 			(return clear)))
 
 	(fn stop (params (control &Control) (force bool)) (returns bool)
 		(body
 			(if (:nez? (call pthread_mutex_lock (&mut control/lock)))
+				(@doc "Serialize shutdown with service creation and permit resolution.")
 				(then (call abort)))
+
 			(let clear (call shutdown (&mut control/data) force))
+
 			(if (:nez? (call pthread_mutex_unlock (&mut control/lock)))
+				(@doc "Release the coordinator after recording the close outcome.")
 				(then (call abort)))
+
 			(return clear)))
 
 	(fn finish (params (team (mut Team)) (slot (mut Slot))) (returns bool)
 		(@doc "A final late permit inherits the owner's duty to join every service.")
 		(body
 			(let last (call publish_slot &team/inbox (&mut slot)))
+
 			(if last
+				(@doc "The last deferred permit must finish a shutdown begun by the owner.")
 				(then (return (call shutdown (&mut team) true))))
+
 			(return last)))
 
 	(fn publish (params (control &Control) (slot (mut Slot))) (returns bool)
 		(body
 			(if (:nez? (call pthread_mutex_lock (&mut control/lock)))
+				(@doc "Serialize permit publication with the decision to join the team.")
 				(then (call abort)))
+
 			(let last (call finish (&mut control/data) (&mut slot)))
+
 			(if (:nez? (call pthread_mutex_unlock (&mut control/lock)))
+				(@doc "Return control only after the final permit has completed its duties.")
 				(then (call abort)))
+
 			(return last)))
 
 	(fn finalize_permit (params (permit (mut Permit))) (returns bool)
@@ -125,10 +149,15 @@
 		(body
 			(let-mut previous 0i32)
 			(let-mut scratch 0i32)
+
 			(if (:nez? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
+				(@doc "Prevent cancellation from stranding a live reservation.")
 				(then (call abort)))
+
 			(let last (call finalize_permit (&mut permit)))
+
 			(if (:nez? (call pthread_setcancelstate previous (&mut scratch)))
+				(@doc "Restore cancellation once the permit is fully resolved.")
 				(then (call abort)))))
 
 	(fn submit (params (permit Permit) (job Job)) (returns void)
@@ -146,11 +175,17 @@
 		(body
 			(let-mut previous 0i32)
 			(let-mut scratch 0i32)
+
 			(if (:nez? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
+				(@doc "Protect shutdown while ownership of the joins may change.")
 				(then (call abort)))
+
 			(let clear (call stop_pool &pool force))
+
 			(if (:nez? (call pthread_setcancelstate previous (&mut scratch)))
+				(@doc "Restore the previous cancellation mode after the close attempt.")
 				(then (call abort)))
+
 			(return clear)))
 
 	(fn dispose (params (pool (mut Pool))) (returns void)
@@ -164,25 +199,38 @@
 	(fn request (params (team (mut Team)) (wait bool) (slot (mut Slot))) (returns bool)
 		(body
 			(let demand (call admit_job &team/inbox wait))
+
 			(if demand.eqz?
+				(@doc "A refused reservation must never trigger lazy service creation.")
 				(then (return false)))
+
 			(let n (call count &team/services))
+
 			(if (:and? (:lt? n team/limit) (:lt? n demand))
+				(@doc "Start at most one service when demand exceeds the live team.")
 				(then
 					(let started (call grow (&mut team)))
+
 					(if (:and? n.eqz? started.not?)
+						(@doc "Return the reservation if no service exists to consume it.")
 						(then
 							(let stopped (call publish_slot &team/inbox (&mut slot)))
 							(return false)))))
+
 			(return true)))
 
 	(fn claim (params (control &Control) (wait bool) (slot (mut Slot))) (returns bool)
 		(body
 			(if (:nez? (call pthread_mutex_lock (&mut control/lock)))
+				(@doc "Protect the service count while admission decides whether to grow.")
 				(then (call abort)))
+
 			(let ok (call request (&mut control/data) wait (&mut slot)))
+
 			(if (:nez? (call pthread_mutex_unlock (&mut control/lock)))
+				(@doc "Publish any new join right before returning the permit.")
 				(then (call abort)))
+
 			(return ok)))
 
 	(fn request_slot (params (pool &Directory) (wait bool) (slot (mut Slot))) (returns bool)
@@ -194,25 +242,40 @@
 		(body
 			(let-mut previous 0i32)
 			(let-mut scratch 0i32)
+
 			(if (:nez? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
+				(@doc "Keep cancellation disabled while reserving capacity and starting a service.")
 				(then (call abort)))
+
 			(let ok (call request_slot &pool wait (&mut slot)))
+
 			(if (:nez? (call pthread_setcancelstate previous (&mut scratch)))
+				(@doc "Restore the caller's mode after admission settles.")
 				(then (call abort)))
+
 			(return ok)))
 
 	(fn reserve_from (params (pool &Directory) (inbox &Handle) (wait bool)) (returns (optional Permit))
 		(body
 			(let buffer ([]Work:try-alloc 0u32))
+
 			(if buffer.none?
+				(@doc "Prepare a private job slot before taking capacity from the inbox.")
 				(then (return (optional:none Permit))))
+
 			(let-mut jobs (move buffer.unwrap))
+
 			(if (:try-reserve.not? jobs 1u32)
+				(@doc "A granted permit must be able to submit without another allocation.")
 				(then (return (optional:none Permit))))
+
 			(let-mut slot (Slot:new (jobs (move jobs)) (armed false)))
 			(let ok (call protected_request &pool wait (&mut slot)))
+
 			(if ok.not?
+				(@doc "Avoid retaining the team when admission was refused.")
 				(then (return (optional:none Permit))))
+
 			(let handle (struct:clone Handle &inbox))
 			(let directory (struct:clone Directory &pool))
 			(return
@@ -227,37 +290,58 @@
 	(fn open_team (params (limit u32) (capacity u32) (eager bool)) (returns (optional Pool))
 		(body
 			(if limit.eqz?
+				(@doc "A pool needs at least one possible consumer.")
 				(then (return (optional:none Pool))))
+
 			(let opened (call open_inbox capacity))
+
 			(if opened.none?
+				(@doc "Require a working inbox before allocating the service directory.")
 				(then (return (optional:none Pool))))
+
 			(return (call launch limit eager (move opened.unwrap)))))
 
 	(fn launch (params (limit u32) (eager bool) (source Handle)) (returns (optional Pool))
 		(body
 			(let allocated ([]Control:try-alloc 1u32))
+
 			(if allocated.none?
+				(@doc "Reserve a stable address for the team control.")
 				(then (return (optional:none Pool))))
+
 			(let-mut controls (move allocated.unwrap))
 			(let-mut lock (native:try-alloc Mutex))
+
 			(if lock.is-null
+				(@doc "Keep the inbox private until storage for the coordinator lock exists.")
 				(then (return (optional:none Pool))))
+
 			(if (:nez? (call pthread_mutex_init (&mut lock) null))
+				(@doc "Refuse the pool if admission cannot be serialized.")
 				(then (return (optional:none Pool))))
+
 			(let storage ([]Service:try-alloc 0u32))
+
 			(if storage.none?
+				(@doc "Prepare the join directory before launching any services.")
 				(then (return (optional:none Pool))))
+
 			(let services (move storage.unwrap))
 			(let inbox (struct:clone Handle &source))
 			(let-mut team (Team:new (inbox (move source)) (services (move services)) (limit limit)))
+
 			(if eager
+				(@doc "Lazy pools defer the first launch until admission.")
 				(then
 					(for (let i) (range 0u32 limit)
+						(@doc "An eager pool must reach its full requested size before publication.")
 						(body
 							(if (:not? (call grow (&mut team)))
+								(@doc "Join all previously started services if eager startup fails partway through.")
 								(then
 									(let stopped (call shutdown (&mut team) true))
 									(return (optional:none Pool))))))))
+
 			(:set controls 0u32 (Control:new (lock (move lock)) (data (move team))))
 			(let directory (Directory:new (controls (move controls))))
 			(return (optional:some (Pool:new (directory (move directory)) (inbox (move inbox))))))))

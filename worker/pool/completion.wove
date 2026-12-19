@@ -27,11 +27,17 @@
 	(fn group_for (generic (type T Send)) (params (pool &Directory)) (returns (optional (specialize TaskGroup T)))
 		(body
 			(let created (call (specialize create T)))
+
 			(if (optional:none? created)
+				(@doc "Every member must publish into the same result cell.")
 				(then (return (optional:none (specialize TaskGroup T)))))
+
 			(let storage ([]:try-alloc (specialize Task T) 0u32))
+
 			(if (optional:none? storage)
+				(@doc "Release the new ticket if the group cannot hold its tasks.")
 				(then (return (optional:none (specialize TaskGroup T)))))
+
 			(let origin (call directory &pool))
 			(let ticket (move (optional:unwrap created)))
 			(let tasks (move (optional:unwrap storage)))
@@ -52,10 +58,15 @@
 	(fn prepare (generic (type T Send)) (params (cell &(specialize Cell T)) (size u32)) (returns bool)
 		(body
 			(if (i32:not-eqz? (call pthread_mutex_lock (&mut cell/lock)))
+				(@doc "Protect the shared result buffer while reserving space for another completion.")
 				(then (call abort)))
+
 			(let ok (call (specialize grow T) (&mut cell/data) size))
+
 			(if (i32:not-eqz? (call pthread_mutex_unlock (&mut cell/lock)))
+				(@doc "Let producers publish once the result capacity is settled.")
 				(then (call abort)))
+
 			(return ok)))
 
 	(fn copy_ticket (generic (type T Send)) (params (source &(specialize Ticket T))) (returns (specialize Ticket T))
@@ -67,31 +78,50 @@
 		(@doc "Reserve delivery and consumption space before transferring any array from the caller.")
 		(body
 			(if (bool:not? (struct:same? Directory &pending/origin &permit/directory))
+				(@doc "Refuse permits from pools that cannot deliver to this group.")
 				(then (return false)))
+
 			(let count (call (specialize task_count T) &pending))
+
 			(if (u32:eq? count 0xffffffffu32)
+				(@doc "Leave room for the incoming task without wrapping the count.")
 				(then (return false)))
+
 			(let size (u32:add count 1u32))
+
 			(if (bool:not? ([]:try-reserve pending/tasks size))
+				(@doc "Reserve the task slot before moving anything out of the caller.")
 				(then (return false)))
+
 			(let cells &pending/ticket/cells)
+
 			(if (bool:not? (call (specialize prepare T) &cells[0u32] size))
+				(@doc "Ensure a producer can always return its result without allocating.")
 				(then (return false)))
+
 			(let ticket (call (specialize copy_ticket T) &pending/ticket))
 			(let accepted
 				(call (specialize dispatch T Run) (move ticket) (move permit) (&mut frame)))
+
 			(if (optional:none? accepted)
+				(@doc "Only accepted tasks contribute to the pending count.")
 				(then (return false)))
+
 			([]:push pending/tasks (move (optional:unwrap accepted)))
 			(return true)))
 
 	(fn ready (generic (type T Send)) (params (cell &(specialize Cell T))) (returns bool)
 		(body
 			(if (i32:not-eqz? (call pthread_mutex_lock (&mut cell/lock)))
+				(@doc "Observe readiness under the same lock used by publishers.")
 				(then (call abort)))
+
 			(let empty (call (specialize waiting T) (&mut cell/data)))
+
 			(if (i32:not-eqz? (call pthread_mutex_unlock (&mut cell/lock)))
+				(@doc "Release the result lock before returning the observation.")
 				(then (call abort)))
+
 			(return (bool:not? empty))))
 
 	(fn task_ready (generic (type T Send)) (params (pending &(specialize TaskGroup T))) (returns bool)
@@ -103,8 +133,11 @@
 		(@doc "The last unused receipt can take the earliest result. It leaves the group already joined.")
 		(body
 			(let count (call (specialize task_count T) &pending))
+
 			(if (u32:eq? count 0u32)
+				(@doc "An empty group has no producer to wait for.")
 				(then (return (optional:none (specialize Task T)))))
+
 			(let-mut task ([]:remove pending/tasks (u32:sub count 1u32)))
 			(call (specialize join T) (&mut task))
 			(return (optional:some (move task))))))

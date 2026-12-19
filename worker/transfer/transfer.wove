@@ -31,13 +31,21 @@
 		(body
 			(let-mut previous 0i32)
 			(let-mut scratch 0i32)
+
 			(if (i32:not-eqz? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
+				(@doc "Protect the outstanding join while the worker still owns the frame.")
 				(then (call abort)))
+
 			(if (i32:not-eqz? (call pthread_join pending/id null))
+				(@doc "A failed join cannot authorize freeing worker storage.")
 				(then (call abort)))
+
 			(if (bool:not? (call (specialize done T) &pending/frames[0u32]))
+				(@doc "Reject an early thread exit that left the result incomplete.")
 				(then (call abort)))
+
 			(if (i32:not-eqz? (call pthread_setcancelstate previous (&mut scratch)))
+				(@doc "Restore cancellation after confirming the frame is complete.")
 				(then (call abort)))))
 
 	(fn execute (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (task (mut (specialize Task T)))) (returns void)
@@ -50,12 +58,18 @@
 		(@doc "Prepare storage and all empty replacements before transferring one independent frame.")
 		(body
 			(let storage ([]:try-alloc (specialize Task T) 1u32))
+
 			(if (optional:none? storage)
+				(@doc "Reserve stable storage before exchanging the caller's fields.")
 				(then (return (optional:none (specialize Pending T)))))
+
 			(let-mut frames (move (optional:unwrap storage)))
 			(let saved (struct:try-take T (&mut frame)))
+
 			(if (optional:none? saved)
+				(@doc "Keep the original frame intact if replacement storage is unavailable.")
 				(then (return (optional:none (specialize Pending T)))))
+
 			(let original (move (optional:unwrap saved)))
 			([]:set frames
 				0u32
@@ -245,6 +259,7 @@
 						(then
 							(set target
 								(if (u32:lt? used 0x80000000u32)
+									(@doc "Double capacity only when the product fits in the queue index.")
 									(then (u32:mul used 2u32))
 									(else 0xffffffffu32)))))
 

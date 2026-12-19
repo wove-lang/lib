@@ -41,21 +41,32 @@
 
 			(let-mut results (move (optional:unwrap storage)))
 			(let slots ([]:try-alloc Number ([]:len inputs)))
+
 			(if (optional:none? slots)
+				(@doc "Refuse before submitting work if the input copies do not fit.")
 				(then (return (optional:none ([] i32)))))
+
 			(let-mut work (move (optional:unwrap slots)))
+
 			(for (let i) (range 0u32 ([]:len inputs))
+				(@doc "Give each callback a private copy at its original index.")
 				(body
 					([]:set work i (struct:new Number (value inputs[i])))))
+
 			(let done
 				(call (specialize for_each_shared_on T Number (fn-ref (specialize transform T Run)))
 					&pool &context (&mut work) width))
+
 			(if (u32:not-eq? done ([]:len inputs))
+				(@doc "Discard partial results if any input was refused.")
 				(then (return (optional:none ([] i32)))))
+
 			(for (let i) (range 0u32 done)
+				(@doc "Read the completed slots in source order regardless of finish order.")
 				(body
 					(let item work[i])
 					([]:set results i item/value)))
+
 			(return (optional:some (move results)))))
 
 	(struct Number

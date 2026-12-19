@@ -31,6 +31,7 @@
 			(let-mut slots (move batch))
 			(let claim ([]:remove slots 0u32))
 			(let plain (struct:new Plain))
+
 			(if
 				(bool:not?
 					(struct:claim
@@ -38,7 +39,9 @@
 						(fn-ref (specialize update T Run))
 						&claim/right
 						&plain))
+				(@doc "A submitted exclusive operation must claim its sole item exactly once.")
 				(then (call abort)))
+
 			(call retire &claim/inbox)
 			(return 0i32)))
 
@@ -56,11 +59,17 @@
 		(@doc "Prepare the input slot before cloning the loan. A refused submission releases its permit here.")
 		(body
 			(let permit (call reserve &pool true))
+
 			(if (optional:none? permit)
+				(@doc "Leave the record untouched when the pool refuses admission.")
 				(then (return 0u32)))
+
 			(let storage ([]:try-alloc (specialize Claim T) 1u32))
+
 			(if (optional:none? storage)
+				(@doc "Return the permit before cloning the right if its envelope cannot be allocated.")
 				(then (return 0u32)))
+
 			(let job
 				(call (specialize package T Run)
 					&pool/inbox &right (move (optional:unwrap storage))))
