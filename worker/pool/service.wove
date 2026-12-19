@@ -14,6 +14,7 @@
 			(input []u8)))
 
 	(fn abandon (params (unused SpecificPointer)) (returns void)
+		(@doc "Abort if a service exits with its callback guard still armed.")
 		(body
 			(call abort)))
 
@@ -24,11 +25,13 @@
 			(BeforePublish)))
 
 	(struct Work
+		(@doc "Pair an owned job with the point at which it releases its busy slot.")
 		(fields
 			(retirement Retirement)
 			(job Job)))
 
 	(struct Slot
+		(@doc "Stage one job and track whether the service exit guard is installed.")
 		(fields
 			(jobs []Work)
 			(armed bool)))
@@ -45,6 +48,7 @@
 			(key SpecificKey)))
 
 	(struct Gate
+		(@doc "Serialize inbox changes and coordinate waiting producers and services.")
 		(@pragma (synchronized lock data))
 		(fields
 			(lock Mutex)
@@ -53,27 +57,32 @@
 			(space Condition)))
 
 	(struct Handle
+		(@doc "Keep the inbox and its synchronization objects alive across threads.")
 		(@pragma (shared))
 		(fields
 			(gates []Gate)))
 
 	(struct ServiceFrame
+		(@doc "Keep the service's inbox access and completion flag stable until join.")
 		(fields
 			(handle Handle)
 			(slot Slot)
 			(completed bool)))
 
 	(struct Service
+		(@doc "Own the native join right together with the frame used by the service.")
 		(@pragma (drop join_service) (retain id frames))
 		(fields
 			(id Joinable)
 			(frames []ServiceFrame)))
 
 	(fn complete (params (frame &ServiceFrame)) (returns bool)
+		(@doc "Distinguish a drained service from a thread that exited early.")
 		(body
 			(return frame/completed)))
 
 	(fn join_service (params (service (mut Service))) (returns void)
+		(@doc "Join before releasing the frame and verify that the service drained normally.")
 		(body
 			(let-mut previous 0i32)
 			(let-mut scratch 0i32)
@@ -95,18 +104,22 @@
 				(then (call abort)))))
 
 	(fn empty (params (data (mut Inbox))) (returns bool)
+		(@doc "Keep waiting while a future submission is possible and no work is queued.")
 		(body
 			(return (:and? (:or? data/closed.not? data/reserved.nez?) (:eqz? (call waiting &data))))))
 
 	(fn count (params (items &[]Work)) (returns u32)
+		(@doc "Measure one stack without taking ownership of its jobs.")
 		(body
 			(return items.len)))
 
 	(fn waiting (params (data &Inbox)) (returns u32)
+		(@doc "Count queued work across both stacks, excluding running jobs.")
 		(body
 			(return (:add (call count &data/jobs) (call count &data/ready)))))
 
 	(fn pop (params (data (mut Inbox)) (slot (mut Slot))) (returns bool)
+		(@doc "Take the oldest job and mark the service busy before releasing the inbox.")
 		(body
 			(if (:eqz? (call waiting &data))
 				(@doc "An empty queue after the wait ends signals final shutdown.")
@@ -144,6 +157,7 @@
 			(return true)))
 
 	(fn fetch (params (gate &Gate) (slot (mut Slot))) (returns bool)
+		(@doc "Wait for work or shutdown and notify producers when space becomes available.")
 		(body
 			(if (:nez? (call pthread_mutex_lock (&mut gate/lock)))
 				(@doc "Hold the inbox lock across the availability check and dequeue.")
@@ -169,6 +183,7 @@
 			(return ok)))
 
 	(fn run (params (worker (mut ServiceFrame))) (returns void)
+		(@doc "Invoke jobs outside the lock until the inbox has drained.")
 		(body
 			(let gates &worker/handle/gates)
 
@@ -186,6 +201,7 @@
 			(set worker/completed true)))
 
 	(fn start_service (params (handle &Handle)) (returns (optional Service))
+		(@doc "Prepare stable storage before launching a service with its own inbox reference.")
 		(body
 			(let storage ([]ServiceFrame:try-alloc 1u32))
 
@@ -224,11 +240,13 @@
 			(return (optional:some (Service:new (id id) (frames (move frames)))))))
 
 	(fn finished (params (data (mut Inbox))) (returns bool)
+		(@doc "Remove one completed operation from the busy count.")
 		(body
 			(set data/busy data/busy.dec)
 			(return true)))
 
 	(fn finish (params (gate &Gate)) (returns bool)
+		(@doc "Update the busy count while holding the inbox lock.")
 		(body
 			(if (:nez? (call pthread_mutex_lock (&mut gate/lock)))
 				(@doc "Update the busy count under the same lock used to measure demand.")
@@ -283,6 +301,7 @@
 			(return (:add data/busy used.inc))))
 
 	(fn admit (params (gate &Gate) (wait bool)) (returns u32)
+		(@doc "Reserve capacity under the lock and report the resulting service demand.")
 		(body
 			(if (:nez? (call pthread_mutex_lock (&mut gate/lock)))
 				(@doc "Serialize the capacity check and reservation against other producers.")
@@ -339,6 +358,7 @@
 			(return stopping)))
 
 	(fn stop (params (data (mut Inbox)) (drop bool)) (returns bool)
+		(@doc "Allow voluntary shutdown only after all reservations have been resolved.")
 		(body
 			(if (:or? drop data/reserved.eqz?)
 				(@doc "A voluntary close must respect outstanding permits.")
@@ -347,6 +367,7 @@
 			(return data/reserved.eqz?)))
 
 	(fn close (params (gate &Gate) (drop bool)) (returns bool)
+		(@doc "Apply the close decision under the lock and wake blocked callers.")
 		(body
 			(if (:nez? (call pthread_mutex_lock (&mut gate/lock)))
 				(@doc "Check for live permits under the lock that protects admission.")

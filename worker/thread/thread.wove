@@ -215,10 +215,12 @@
 		(use wove-file "../../test/assert/core" (only assert))
 
 		(fn double_value (params (input i32)) (returns i32)
+			(@doc "Produce a distinct result for the join test.")
 			(body
 				(return (:mul input 2i32))))
 
 		(fn join_returns_handler_value (params) (returns void)
+			(@doc "Verify that joining retrieves the handler's return value.")
 			(@pragma (test))
 			(body
 				(let ticket (call (specialize try_spawn double_value) 21i32))

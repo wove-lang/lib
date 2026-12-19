@@ -7,23 +7,28 @@
 	(use wove-file "./team.wove" (only (type Pool) (type Permit)))
 
 	(struct Value
+		(@doc "Keep the submission key alongside the scalar as the callback replaces it.")
 		(fields
 			(key u32)
 			(number i32)))
 
 	(struct Frame
+		(@doc "Own the keyed value while it travels to the worker and back.")
 		(fields
 			(items []Value)))
 
 	(struct Receipt
+		(@doc "Represent a single scalar task that can be joined once.")
 		(fields
 			(task (specialize Task Frame))))
 
 	(struct Completions
+		(@doc "Share a result queue across keyed scalar submissions.")
 		(fields
 			(group (specialize TaskGroup Frame))))
 
 	(fn make_frame (params (key u32) (input i32)) (returns (optional Frame))
+		(@doc "Allocate the keyed input before consuming a submission slot.")
 		(body
 			(let storage ([]Value:try-alloc 1u32))
 
@@ -43,6 +48,7 @@
 			([]:push frame/items (struct:new Value (key input/key) (number output)))))
 
 	(fn wrap (params (started (optional (specialize Task Frame)))) (returns (optional Receipt))
+		(@doc "Expose a receipt only when the underlying task started.")
 		(body
 			(if started.none?
 				(@doc "Return a receipt only for a job that owns its input.")
@@ -51,6 +57,7 @@
 			(return (optional:some (Receipt:new (task (move started.unwrap)))))))
 
 	(fn try_spawn_on (generic (fn Run (fn-type (params i32) (returns i32)))) (params (permit Permit) (input i32)) (returns (optional Receipt))
+		(@doc "Use a permit to start a scalar callback with the default key.")
 		(body
 			(let storage (call make_frame 0u32 input))
 
@@ -65,6 +72,7 @@
 			(return (call wrap (move started)))))
 
 	(fn join (params (receipt Receipt)) (returns i32)
+		(@doc "Consume the receipt and return the callback's output.")
 		(body
 			(let-mut task (move receipt/task))
 			(call (specialize wait_for_result Frame) (&mut task))
@@ -73,6 +81,7 @@
 			(return item/number)))
 
 	(fn completions (params (pool &Pool)) (returns (optional Completions))
+		(@doc "Create a pool-bound group for keyed scalar results.")
 		(body
 			(let created (call (specialize task_group Frame) &pool))
 
@@ -83,6 +92,7 @@
 			(return (optional:some (Completions:new (group (move created.unwrap)))))))
 
 	(fn try_submit_on (generic (fn Run (fn-type (params i32) (returns i32)))) (params (pending (mut Completions)) (permit Permit) (key u32) (input i32)) (returns bool)
+		(@doc "Submit the key and input together so completion order cannot change their association.")
 		(body
 			(let storage (call make_frame key input))
 
@@ -96,14 +106,17 @@
 					(&mut pending/group) (move permit) (&mut frame)))))
 
 	(fn has_ready (params (pending &Completions)) (returns bool)
+		(@doc "Check for a completed scalar without removing its receipt.")
 		(body
 			(return (call (specialize task_ready Frame) &pending/group))))
 
 	(fn pending_count (params (pending &Completions)) (returns u32)
+		(@doc "Count accepted submissions still awaiting collection.")
 		(body
 			(return (call (specialize task_count Frame) &pending/group))))
 
 	(fn pop_ready (params (pending (mut Completions))) (returns (optional Receipt))
+		(@doc "Collect the earliest available result when submissions remain.")
 		(body
 			(let ready (call (specialize take_task Frame) (&mut pending/group)))
 			(return (call wrap (move ready)))))
@@ -120,6 +133,7 @@
 			(return (call key &slots[0u32]))))
 
 	(fn key (params (frame &Frame)) (returns u32)
+		(@doc "Read the submission identity from a populated frame.")
 		(body
 			(let items &frame/items)
 			(let item items[0u32])

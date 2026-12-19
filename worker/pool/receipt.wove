@@ -9,11 +9,13 @@
 	(use wove-file "./team.wove" (only (type Permit) enqueue))
 
 	(struct Buffer
+		(@doc "Hold frames while moving them between a task and the result queue.")
 		(generic (type T Send))
 		(fields
 			(items []T)))
 
 	(struct Cell
+		(@doc "Protect completed frames and wake readers when a result arrives.")
 		(@pragma (synchronized lock data))
 		(generic (type T Send))
 		(fields
@@ -22,27 +24,32 @@
 			(changed Condition)))
 
 	(struct Ticket
+		(@doc "Share a stable result cell between publishers and receivers.")
 		(@pragma (shared))
 		(generic (type T Send))
 		(fields
 			(cells [](specialize Cell T))))
 
 	(fn transfer (generic (type T Send)) (params (data (mut (specialize Buffer T))) (input (mut (specialize Buffer T)))) (returns bool)
+		(@doc "Move the oldest input frame into the destination buffer.")
 		(body
 			(let item ([]:remove input/items 0u32))
 			([]:push data/items (move item))
 			(return true)))
 
 	(fn take (generic (type T Send)) (params (data (mut (specialize Buffer T))) (output (mut (specialize Buffer T)))) (returns bool)
+		(@doc "Deliver the next published frame to the receiver's slot.")
 		(body
 			(return (call (specialize transfer T) (&mut output) (&mut data)))))
 
 	(fn waiting (generic (type T Send)) (params (data (mut (specialize Buffer T)))) (returns bool)
+		(@doc "Check whether a receiver must wait for a frame.")
 		(body
 			(let items &data/items)
 			(return (u32:eq? ([]:len items) 0u32))))
 
 	(fn publish (generic (type T Send)) (params (cell &(specialize Cell T)) (slot (mut (specialize Buffer T)))) (returns bool)
+		(@doc "Publish the completed frame under the lock before waking a receiver.")
 		(body
 			(if (i32:not-eqz? (call pthread_mutex_lock (&mut cell/lock)))
 				(@doc "Serialize result transfer with consumers removing completed frames.")
@@ -61,6 +68,7 @@
 			(return ok)))
 
 	(fn receive (generic (type T Send)) (params (cell &(specialize Cell T)) (slot (mut (specialize Buffer T)))) (returns bool)
+		(@doc "Wait for a published frame and move it into the caller's buffer.")
 		(body
 			(if (i32:not-eqz? (call pthread_mutex_lock (&mut cell/lock)))
 				(@doc "Lock the result cell before inspecting its queue.")
@@ -82,6 +90,7 @@
 			(return ok)))
 
 	(struct Task
+		(@doc "Keep the result ticket alive and collect unfinished work on drop.")
 		(@pragma (drop dispose))
 		(generic (type T Send))
 		(fields
@@ -90,6 +99,7 @@
 			(received bool)))
 
 	(fn wait_for (generic (type T Send)) (params (task (mut (specialize Task T)))) (returns bool)
+		(@doc "Fill the task's private slot from its result cell.")
 		(body
 			(let readers &task/ticket/cells)
 			(return (call (specialize receive T) &readers[0u32] (&mut task/slot)))))
@@ -170,6 +180,7 @@
 			(return (optional:some (struct:new (specialize Ticket T) (cells (move cells)))))))
 
 	(struct Envelope
+		(@doc "Carry the input frame and publication handles into the service callback.")
 		(generic (type T Send))
 		(fields
 			(inbox Handle)
@@ -220,6 +231,7 @@
 			(return (optional:some (move original)))))
 
 	(fn start_on (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (permit Permit) (frame (mut T))) (returns (optional (specialize Task T)))
+		(@doc "Allocate a private result ticket before committing the caller's frame.")
 		(body
 			(let created (call (specialize create T)))
 
@@ -231,6 +243,7 @@
 			(return (call (specialize dispatch T Run) (move ticket) (move permit) (&mut frame)))))
 
 	(fn dispatch (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (ticket (specialize Ticket T)) (permit Permit) (frame (mut T))) (returns (optional (specialize Task T)))
+		(@doc "Prepare sender and receiver storage before moving the frame into the reserved job.")
 		(body
 			(let storage ([]:try-alloc (specialize Envelope T) 1u32))
 

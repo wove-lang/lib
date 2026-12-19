@@ -112,10 +112,12 @@
 		(use wove-file "../../test/assert/core" (only assert))
 
 		(fn increment (params (input i32)) (returns i32)
+			(@doc "Make each queued result distinguishable from its input.")
 			(body
 				(return (:add input 1i32))))
 
 		(fn ordered_drain_and_reuse (params) (returns void)
+			(@doc "Check submission order and reuse the queue after draining it.")
 			(@pragma (test))
 			(body
 				(let-mut pending (call thread_queue))

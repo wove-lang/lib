@@ -9,6 +9,7 @@
 	(use wove-file "./team.wove" (only (type Pool) (type Directory) (type Permit)))
 
 	(struct TaskGroup
+		(@doc "Track uncollected tasks from one pool against a shared completion queue.")
 		(generic (type T Send))
 		(fields
 			(origin Directory)
@@ -16,15 +17,18 @@
 			(tasks [](specialize Task T))))
 
 	(fn directory (params (pool &Directory)) (returns Directory)
+		(@doc "Retain the pool identity without borrowing the pool for the group's lifetime.")
 		(body
 			(let copy (struct:clone Directory &pool))
 			(return (move copy))))
 
 	(fn task_group (generic (type T Send)) (params (pool &Pool)) (returns (optional (specialize TaskGroup T)))
+		(@doc "Create a typed completion queue tied to the caller's pool.")
 		(body
 			(return (call (specialize group_for T) &pool/directory))))
 
 	(fn group_for (generic (type T Send)) (params (pool &Directory)) (returns (optional (specialize TaskGroup T)))
+		(@doc "Allocate a common result ticket and empty task list before retaining the directory.")
 		(body
 			(let created (call (specialize create T)))
 
@@ -47,15 +51,18 @@
 						(origin (move origin)) (ticket (move ticket)) (tasks (move tasks)))))))
 
 	(fn task_count (generic (type T Send)) (params (pending &(specialize TaskGroup T))) (returns u32)
+		(@doc "Count submitted tasks whose results have yet to be collected.")
 		(body
 			(let tasks &pending/tasks)
 			(return ([]:len tasks))))
 
 	(fn grow (generic (type T Send)) (params (data (mut (specialize Buffer T))) (size u32)) (returns bool)
+		(@doc "Reserve space for completions without changing the number already queued.")
 		(body
 			(return ([]:try-reserve data/items size))))
 
 	(fn prepare (generic (type T Send)) (params (cell &(specialize Cell T)) (size u32)) (returns bool)
+		(@doc "Exclude publishers while expanding the shared result buffer.")
 		(body
 			(if (i32:not-eqz? (call pthread_mutex_lock (&mut cell/lock)))
 				(@doc "Protect the shared result buffer while reserving space for another completion.")
@@ -70,6 +77,7 @@
 			(return ok)))
 
 	(fn copy_ticket (generic (type T Send)) (params (source &(specialize Ticket T))) (returns (specialize Ticket T))
+		(@doc "Give a producer its own reference to the group's result cell.")
 		(body
 			(let copy (struct:clone (specialize Ticket T) &source))
 			(return (move copy))))
@@ -111,6 +119,7 @@
 			(return true)))
 
 	(fn ready (generic (type T Send)) (params (cell &(specialize Cell T))) (returns bool)
+		(@doc "Check for a published frame under the lock without consuming it.")
 		(body
 			(if (i32:not-eqz? (call pthread_mutex_lock (&mut cell/lock)))
 				(@doc "Observe readiness under the same lock used by publishers.")
@@ -125,6 +134,7 @@
 			(return (bool:not? empty))))
 
 	(fn task_ready (generic (type T Send)) (params (pending &(specialize TaskGroup T))) (returns bool)
+		(@doc "Report whether the group can yield a completion without waiting.")
 		(body
 			(let cells &pending/ticket/cells)
 			(return (call (specialize ready T) &cells[0u32]))))

@@ -12,27 +12,33 @@
 	(use wove-file "./team.wove" (only (type (as Pool Team)) (type (as Permit Slot)) open_team reserve (as try_close close_team)))
 
 	(struct Pool
+		(@doc "Own the service team and coordinate shutdown when the owner leaves scope.")
 		(fields
 			(inner Team)))
 
 	(struct Permit
+		(@doc "Reserve a single submission slot until use or release.")
 		(fields
 			(inner Slot)))
 
 	(struct Receipt
+		(@doc "Carry the right to collect one scalar result.")
 		(fields
 			(inner Result)))
 
 	(struct Completions
+		(@doc "Collect keyed scalar results in completion order.")
 		(fields
 			(inner Results)))
 
 	(struct Task
+		(@doc "Keep a typed frame recoverable until its operation finishes.")
 		(generic (type T Send))
 		(fields
 			(inner (specialize Pending T))))
 
 	(struct TaskGroup
+		(@doc "Collect completed frames of one type from the same pool.")
 		(generic (type T Send))
 		(fields
 			(inner (specialize Group T))))
@@ -273,10 +279,12 @@
 		(use wove-file "../../test/assert/core" (only assert))
 
 		(fn identity (params (value i32)) (returns i32)
+			(@doc "Return the submitted value unchanged to isolate shutdown behavior.")
 			(body
 				(return value)))
 
 		(fn outstanding_permit_blocks_close (params) (returns void)
+			(@doc "Check that a live permit prevents close and a result survives shutdown.")
 			(@pragma (test))
 			(body
 				(let opened (call open_lazy_pool 1u32 1u32))
@@ -292,14 +300,17 @@
 				(call assert (:eq? (call join (move receipt.unwrap)) 42i32) "join after closure")))
 
 		(struct Counter
+			(@doc "Expose mutations made during successive exclusive loans.")
 			(fields
 				(value u32)))
 
 		(fn increment (params (counter (mut Counter))) (returns void)
+			(@doc "Record one successful visit to the borrowed counter.")
 			(body
 				(set counter/value counter/value.inc)))
 
 		(fn scoped_update_and_refusal (params) (returns void)
+			(@doc "Verify that each loan returns before reuse and refusal leaves the counter intact.")
 			(@pragma (test))
 			(body
 				(let opened (call open_lazy_pool 4u32 1u32))
@@ -322,10 +333,12 @@
 				(call assert (:eq? counter/value 42u32) "refusal leaves the record intact")))
 
 		(fn add_bias (params (bias &[]u32) (job u32)) (returns u32)
+			(@doc "Read the bias relative to the start of the borrowed slice.")
 			(body
 				(return (:add bias[0u32] job))))
 
 		(fn ordered_shared_map (params) (returns void)
+			(@doc "Check input order and the partial final batch with a shared subslice.")
 			(@pragma (test))
 			(body
 				(let opened (call open_lazy_pool 2u32 1u32))

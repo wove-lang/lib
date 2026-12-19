@@ -15,6 +15,7 @@
 			(return ([]i32:try-alloc count))))
 
 	(struct Plain
+		(@doc "Provide a context for scalar operations with no shared state.")
 		(fields))
 
 	(fn apply_scalar (generic (fn Run (fn-type (params i32) (returns i32)))) (params (context &Plain) (value i32)) (returns i32)
@@ -70,10 +71,12 @@
 			(return (optional:some (move results)))))
 
 	(struct Number
+		(@doc "Keep one mutable scalar per input position while workers run.")
 		(fields
 			(value i32)))
 
 	(fn transform (generic (type T Sync) (fn Run (fn-type (params &T i32) (returns i32)))) (params (context &T) (item (mut Number))) (returns void)
+		(@doc "Replace the scalar in its original slot using the shared context.")
 		(body
 			(set item/value (call Run &context item/value))))
 

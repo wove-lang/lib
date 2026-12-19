@@ -7,21 +7,25 @@
 	(use wove-file "./team.wove" (only (type Pool) reserve enqueue))
 
 	(struct Right
+		(@doc "Grant one service exclusive access to the caller's scoped item.")
 		(@pragma (shared) (scoped-item))
 		(generic (type T Send))
 		(fields
 			(items []T)))
 
 	(struct Claim
+		(@doc "Keep the inbox alive until the service retires the borrowed operation.")
 		(generic (type T Send))
 		(fields
 			(inbox Handle)
 			(right (specialize Right T))))
 
 	(struct Plain
+		(@doc "Supply the empty context required by the claim callback.")
 		(fields))
 
 	(fn update (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (state &Plain) (item (mut T))) (returns void)
+		(@doc "Pass the exclusive loan directly to the selected operation.")
 		(body
 			(call Run (&mut item))))
 
@@ -46,6 +50,7 @@
 			(return 0i32)))
 
 	(fn package (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (inbox &Handle) (right &(specialize Right T)) (buffer [](specialize Claim T))) (returns Job)
+		(@doc "Package a single claim as an owned job for the shared service queue.")
 		(body
 			(let-mut slots (move buffer))
 			(let copy (struct:clone (specialize Right T) &right))

@@ -322,10 +322,12 @@
 		(use wove-file "../../test/assert/core" (only assert assert_bytes))
 
 		(fn echo_bytes (params (job []u8)) (returns []u8)
+			(@doc "Return ownership of the original byte array to the caller.")
 			(body
 				(return (move job))))
 
 		(fn owned_round_trip (params) (returns void)
+			(@doc "Verify that an owned transfer preserves all bytes including a trailing zero.")
 			(@pragma (test))
 			(body
 				(let-mut bytes ([]u8:alloc 2u32))
