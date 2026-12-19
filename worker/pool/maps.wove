@@ -34,31 +34,31 @@
 	(fn try_map_shared_on (generic (type T Sync) (fn Run (fn-type (params &T i32) (returns i32)))) (params (pool &Pool) (context &T) (inputs &[]i32) (width u32)) (returns (optional []i32))
 		(@doc "Lend one immutable context to the entire batch and drain every reader before returning.")
 		(body
-			(let storage (call batch_storage ([]:len inputs) width))
+			(let storage (call batch_storage inputs.len width))
 
-			(if (bool:or? (optional:none? storage) (u32:eqz? ([]:len inputs)))
+			(if (:or? storage.none? (u32:eqz? inputs.len))
 				(@doc "An empty mapping or failed allocation requires no worker.")
 				(then (return (move storage))))
 
-			(let-mut results (move (optional:unwrap storage)))
-			(let slots ([]:try-alloc Number ([]:len inputs)))
+			(let-mut results (move storage.unwrap))
+			(let slots ([]:try-alloc Number inputs.len))
 
-			(if (optional:none? slots)
+			(if slots.none?
 				(@doc "Refuse before submitting work if the input copies do not fit.")
 				(then (return (optional:none ([] i32)))))
 
-			(let-mut work (move (optional:unwrap slots)))
+			(let-mut work (move slots.unwrap))
 
-			(for (let i) (range 0u32 ([]:len inputs))
+			(for (let i) (range 0u32 inputs.len)
 				(@doc "Give each callback a private copy at its original index.")
 				(body
-					([]:set work i (struct:new Number (value inputs[i])))))
+					(:set work i (struct:new Number (value inputs[i])))))
 
 			(let done
 				(call (specialize for_each_shared_on T Number (fn-ref (specialize transform T Run)))
 					&pool &context (&mut work) width))
 
-			(if (u32:not-eq? done ([]:len inputs))
+			(if (u32:not-eq? done inputs.len)
 				(@doc "Discard partial results if any input was refused.")
 				(then (return (optional:none ([] i32)))))
 
@@ -66,7 +66,7 @@
 				(@doc "Read the completed slots in source order regardless of finish order.")
 				(body
 					(let item work[i])
-					([]:set results i item/value)))
+					(:set results i item/value)))
 
 			(return (optional:some (move results)))))
 
@@ -97,19 +97,19 @@
 		(@doc "Read the remaining count without extending the loan into removal.")
 		(body
 			(let items &stack/items)
-			(return ([]:len items))))
+			(return items.len)))
 
 	(fn pop_item (generic (type T Send)) (params (stack (mut (specialize MapStack T)))) (returns T)
 		(@doc "Transfer one tail item directly to the destination for either an owning or copied element.")
 		(body
 			(let last (u32:sub (call (specialize stack_length T) &stack) 1u32))
-			(return ([]:remove stack/items last))))
+			(return (:remove stack/items last))))
 
 	(fn lane_count (generic (type T Send) (type R Send)) (params (lane &(specialize MapLane T R))) (returns u32)
 		(@doc "Release the shared loan before draining this range.")
 		(body
 			(let jobs &lane/jobs)
-			(return ([]:len jobs))))
+			(return jobs.len)))
 
 	(fn process_range (generic (type C Sync) (type T Send) (type R Send) (fn Run (fn-type (params &C T) (returns R)))) (params (context &C) (lane (mut (specialize MapLane T R)))) (returns void)
 		(@doc "Run each job in source order using constant-time tail removal and one result allocation per lane.")
@@ -121,7 +121,7 @@
 				(@doc "Each job is consumed exactly once, including copied values.")
 				(body
 					(let last (u32:sub (u32:sub count i) 1u32))
-					([]:set results i (call Run &context ([]:remove lane/jobs last)))))
+					(:set results i (call Run &context (:remove lane/jobs last)))))
 
 			(set lane/results (move results))))
 
@@ -156,9 +156,9 @@
 					(for (let j) (range 0u32 size)
 						(@doc "Reverse the range once for ordered consumption.")
 						(body
-							([]:set chunk j (call (specialize pop_item T) (&mut jobs)))))
+							(:set chunk j (call (specialize pop_item T) (&mut jobs)))))
 
-					([]:set lanes
+					(:set lanes
 						(u32:sub remaining 1u32)
 						(struct:new (specialize MapLane T R)
 							(jobs (move chunk)) (results ([]:alloc R 0u32))))))
@@ -182,7 +182,7 @@
 				(@doc "Collect ranges in reverse order without shifting any live owner.")
 				(body
 					(let slot (u32:sub (u32:sub total i) 1u32))
-					(let-mut lane ([]:remove lanes slot))
+					(let-mut lane (:remove lanes slot))
 					(let-mut values
 						(struct:new (specialize MapStack R) (items (move lane/results))))
 					(let size (call (specialize stack_length R) &values))
@@ -191,7 +191,7 @@
 						(@doc "Restore the original position independently of completion order.")
 						(body
 							(set end (u32:sub end 1u32))
-							([]:set results end (call (specialize pop_item R) (&mut values)))))))
+							(:set results end (call (specialize pop_item R) (&mut values)))))))
 
 			(return (optional:some (move results)))))
 

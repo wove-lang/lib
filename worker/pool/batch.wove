@@ -65,7 +65,7 @@
 	(fn apply (generic (type C Sync) (type T Send) (fn Run (fn-type (params &C (mut T)) (returns void)))) (params (frame (mut (specialize Frame C T)))) (returns void)
 		(@doc "Release both loans before publishing the empty receipt. A completed job must never hold up scope exit.")
 		(body
-			(let-mut request ([]:remove frame/items 0u32))
+			(let-mut request (:remove frame/items 0u32))
 			(let ok
 				(struct:visit
 					(specialize Context C)
@@ -78,14 +78,14 @@
 		(body
 			(let storage ([]:try-alloc (specialize Request C T) 1u32))
 
-			(if (optional:none? storage)
+			(if storage.none?
 				(@doc "Refuse before cloning either loan if the request has no storage.")
 				(then (return (optional:none (specialize Frame C T)))))
 
-			(let-mut items (move (optional:unwrap storage)))
+			(let-mut items (move storage.unwrap))
 			(let reader (struct:clone (specialize Context C) &context))
 			(let writer (struct:clone (specialize Range T) &range))
-			([]:set items
+			(:set items
 				0u32
 				(struct:new (specialize Request C T) (context (move reader)) (handle (move writer))))
 			(return (optional:some (struct:new (specialize Frame C T) (items (move items)))))))
@@ -95,11 +95,11 @@
 		(body
 			(let created (call (specialize group_for (specialize Frame C T)) &queue/pool))
 
-			(if (optional:none? created)
+			(if created.none?
 				(@doc "No work can start without a group to drain accepted frames.")
 				(then (return 0u32)))
 
-			(let-mut pending (move (optional:unwrap created)))
+			(let-mut pending (move created.unwrap))
 
 			(for (let i) (range 0u32 queue/length)
 				(@doc "Submit one claim per element in the requested prefix.")
@@ -112,26 +112,26 @@
 
 					(let permit (call reserve_from &queue/pool &queue/inbox true))
 
-					(if (optional:none? permit)
+					(if permit.none?
 						(@doc "Return the admitted prefix if the pool stops accepting work.")
 						(then (return i)))
 
 					(let input (call (specialize request C T) &context &queue/handle))
 
-					(if (optional:none? input)
+					(if input.none?
 						(@doc "Let the unused permit go when the request cannot retain both loans.")
 						(then (return i)))
 
-					(let-mut frame (move (optional:unwrap input)))
+					(let-mut frame (move input.unwrap))
 
 					(if
-						(bool:not?
+						(:not?
 							(call
 								(specialize
 									submit_frame
 									(specialize Frame C T)
 									(fn-ref (specialize apply C T Run)))
-								(&mut pending) (move (optional:unwrap permit)) (&mut frame)))
+								(&mut pending) (move permit.unwrap) (&mut frame)))
 						(@doc "Exclude the refused frame from the prefix drained on return.")
 						(then (return i)))))
 
@@ -157,9 +157,9 @@
 	(fn for_each_shared_on (generic (type C Sync) (type T Send) (fn Run (fn-type (params &C (mut T)) (returns void)))) (params (pool &Pool) (context &C) (items (mut []T)) (window u32)) (returns u32)
 		(@doc "Skip both scopes when no work can be admitted.")
 		(body
-			(let count ([]:len items))
+			(let count items.len)
 
-			(if (bool:or? (u32:eqz? count) (u32:eqz? window))
+			(if (:or? (u32:eqz? count) (u32:eqz? window))
 				(@doc "Avoid opening a scope when no item can be admitted.")
 				(then (return 0u32)))
 

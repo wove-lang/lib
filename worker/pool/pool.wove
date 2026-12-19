@@ -103,11 +103,11 @@
 		(body
 			(let value (call (specialize spawn Run) (move permit/inner) input))
 
-			(if (optional:none? value)
+			(if value.none?
 				(@doc "A failed launch leaves no result to join.")
 				(then (return (optional:none Receipt))))
 
-			(return (optional:some (struct:new Receipt (inner (move (optional:unwrap value))))))))
+			(return (optional:some (struct:new Receipt (inner (move value.unwrap)))))))
 
 	(fn join (params (receipt Receipt)) (returns i32)
 		(@doc "Collect one result while leaving the service available for another job.")
@@ -217,13 +217,11 @@
 		(body
 			(let value (call (specialize start T Run) (move permit/inner) (&mut frame)))
 
-			(if (optional:none? value)
+			(if value.none?
 				(@doc "Keep the caller's frame intact when the pool refuses the transfer.")
 				(then (return (optional:none (specialize Task T)))))
 
-			(return
-				(optional:some
-					(struct:new (specialize Task T) (inner (move (optional:unwrap value))))))))
+			(return (optional:some (struct:new (specialize Task T) (inner (move value.unwrap)))))))
 
 	(fn collect (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (pending (specialize Task T)) (frame (mut T))) (returns bool)
 		(@doc "Move a matching result into the destination and release the storage it replaces.")
@@ -235,13 +233,12 @@
 		(body
 			(let value (call (specialize make_group T) &pool/inner))
 
-			(if (optional:none? value)
+			(if value.none?
 				(@doc "Require a result cell before accepting owned frames into a group.")
 				(then (return (optional:none (specialize TaskGroup T)))))
 
 			(return
-				(optional:some
-					(struct:new (specialize TaskGroup T) (inner (move (optional:unwrap value))))))))
+				(optional:some (struct:new (specialize TaskGroup T) (inner (move value.unwrap)))))))
 
 	(fn submit_frame (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (pending (mut (specialize TaskGroup T))) (permit Permit) (frame (mut T))) (returns bool)
 		(@doc "Consume the permit while retaining the original arrays on failed submission.")
@@ -265,13 +262,11 @@
 		(body
 			(let value (call (specialize take T) (&mut pending/inner)))
 
-			(if (optional:none? value)
+			(if value.none?
 				(@doc "An empty group has no owned frame to collect.")
 				(then (return (optional:none (specialize Task T)))))
 
-			(return
-				(optional:some
-					(struct:new (specialize Task T) (inner (move (optional:unwrap value))))))))
+			(return (optional:some (struct:new (specialize Task T) (inner (move value.unwrap)))))))
 
 	(group
 		(@pragma (cfg test))

@@ -54,16 +54,16 @@
 		(body
 			(let storage ([]:try-alloc ScalarCall 1u32))
 
-			(if (optional:none? storage)
+			(if storage.none?
 				(@doc "Refuse launch before creating a thread without a stable input slot.")
 				(then (return (optional:none Thread))))
 
-			(let-mut frames (move (optional:unwrap storage)))
-			([]:set frames 0u32 (struct:new ScalarCall (value input) (completed false)))
+			(let-mut frames (move storage.unwrap))
+			(:set frames 0u32 (struct:new ScalarCall (value input) (completed false)))
 			(let-mut id (struct:alloc Joinable))
 
 			(if
-				(i32:not-eqz?
+				(:not-eqz?
 					(call pthread_create
 						(&mut id) null
 						(fn-ref
@@ -102,7 +102,7 @@
 			(let-mut slot (struct:new ScalarCall (value input) (completed false)))
 
 			(if
-				(bool:not?
+				(:not?
 					(call (specialize try_run ScalarCall (fn-ref (specialize apply_scalar Run)))
 						(&mut slot)))
 				(@doc "Preserve launch failure separately from every possible signed result.")
@@ -116,13 +116,13 @@
 			(let-mut previous 0i32)
 			(let-mut scratch 0i32)
 
-			(if (i32:not-eqz? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
+			(if (:not-eqz? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
 				(@doc "Disable cancellation in the new thread before invoking user code.")
 				(then (call abort)))
 
 			(call Run (&mut frame))
 
-			(if (i32:not-eqz? (call pthread_setcancelstate previous (&mut scratch)))
+			(if (:not-eqz? (call pthread_setcancelstate previous (&mut scratch)))
 				(@doc "Restore the entry state once the callback no longer needs the frame.")
 				(then (call abort)))))
 
@@ -132,29 +132,29 @@
 			(let-mut previous 0i32)
 			(let-mut scratch 0i32)
 
-			(if (i32:not-eqz? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
+			(if (:not-eqz? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
 				(@doc "Keep the caller alive throughout the exclusive loan.")
 				(then (call abort)))
 
 			(let-mut slot (struct:alloc Joinable))
 
 			(if
-				(i32:not-eqz?
+				(:not-eqz?
 					(call pthread_create
 						(&mut slot) null (fn-ref (specialize protected_entry T Run)) (&mut frame)))
 				(@doc "Creation failed before the worker took the frame. Restore the caller's state so it can recover the original job.")
 				(then
-					(if (i32:not-eqz? (call pthread_setcancelstate previous (&mut scratch)))
+					(if (:not-eqz? (call pthread_setcancelstate previous (&mut scratch)))
 						(@doc "Restore the caller's state immediately when no loan was taken.")
 						(then (call abort)))
 
 					(return false)))
 
-			(if (i32:not-eqz? (call pthread_join slot null))
+			(if (:not-eqz? (call pthread_join slot null))
 				(@doc "The worker may still hold the frame after a failed join. Returning would let the caller reuse live storage.")
 				(then (call abort)))
 
-			(if (i32:not-eqz? (call pthread_setcancelstate previous (&mut scratch)))
+			(if (:not-eqz? (call pthread_setcancelstate previous (&mut scratch)))
 				(@doc "Allow cancellation again only after the worker has joined.")
 				(then (call abort)))
 
@@ -171,14 +171,14 @@
 		(@doc "Pass the removed value directly and initialize a result slot without copying an owner or moving a scalar.")
 		(body
 			(let-mut result ([]:alloc R 1u32))
-			([]:set result 0u32 (call Run ([]:remove frame/jobs 0u32)))
+			(:set result 0u32 (call Run (:remove frame/jobs 0u32)))
 			(set frame/results (move result))))
 
 	(fn invoke_owned (generic (type T Send) (type R Send) (fn Run (fn-type (params T) (returns R)))) (params (job T)) (returns (specialize Invocation T R))
 		(@doc "Join before returning. A refused launch returns the original job in the same frame.")
 		(body
 			(let-mut jobs ([]:alloc T 0u32))
-			([]:push jobs (move job))
+			(:push jobs (move job))
 			(let-mut frame
 				(struct:new (specialize Invocation T R)
 					(jobs (move jobs)) (results ([]:alloc R 0u32))))
@@ -195,19 +195,19 @@
 		(@doc "Even a zero-length array returned by the handler occupies one result slot.")
 		(body
 			(let values &frame/results)
-			(return (u32:not-eqz? ([]:len values)))))
+			(return (u32:not-eqz? values.len))))
 
 	(fn take_result (generic (type T Send) (type R Send)) (params (frame (specialize Invocation T R))) (returns R)
 		(@doc "Consume a completed invocation and transfer its only result.")
 		(body
 			(let-mut values (move frame/results))
-			(return ([]:remove values 0u32))))
+			(return (:remove values 0u32))))
 
 	(fn take_job (generic (type T Send) (type R Send)) (params (frame (specialize Invocation T R))) (returns T)
 		(@doc "Recover the unchanged input after a launch refusal.")
 		(body
 			(let-mut jobs (move frame/jobs))
-			(return ([]:remove jobs 0u32))))
+			(return (:remove jobs 0u32))))
 
 	(group
 		(@pragma (cfg test))

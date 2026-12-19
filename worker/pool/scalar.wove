@@ -43,9 +43,9 @@
 	(fn apply (generic (fn Run (fn-type (params i32) (returns i32)))) (params (frame (mut Frame))) (returns void)
 		(@doc "Keep the full key with its input when operations finish out of order.")
 		(body
-			(let input ([]:remove frame/items 0u32))
+			(let input (:remove frame/items 0u32))
 			(let output (call Run input/number))
-			([]:push frame/items (struct:new Value (key input/key) (number output)))))
+			(:push frame/items (struct:new Value (key input/key) (number output)))))
 
 	(fn wrap (params (started (optional (specialize Task Frame)))) (returns (optional Receipt))
 		(@doc "Expose a receipt only when the underlying task started.")
@@ -61,11 +61,11 @@
 		(body
 			(let storage (call make_frame 0u32 input))
 
-			(if (optional:none? storage)
+			(if storage.none?
 				(@doc "Drop the permit if the scalar frame cannot be prepared.")
 				(then (return (optional:none Receipt))))
 
-			(let-mut frame (move (optional:unwrap storage)))
+			(let-mut frame (move storage.unwrap))
 			(let started
 				(call (specialize start_on Frame (fn-ref (specialize apply Run)))
 					(move permit) (&mut frame)))
@@ -96,11 +96,11 @@
 		(body
 			(let storage (call make_frame key input))
 
-			(if (optional:none? storage)
+			(if storage.none?
 				(@doc "Keep the pending count unchanged if the keyed frame cannot be built.")
 				(then (return false)))
 
-			(let-mut frame (move (optional:unwrap storage)))
+			(let-mut frame (move storage.unwrap))
 			(return
 				(call (specialize submit_frame Frame (fn-ref (specialize apply Run)))
 					(&mut pending/group) (move permit) (&mut frame)))))

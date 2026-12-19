@@ -32,19 +32,19 @@
 			(let-mut previous 0i32)
 			(let-mut scratch 0i32)
 
-			(if (i32:not-eqz? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
+			(if (:not-eqz? (call pthread_setcancelstate PTHREAD_CANCEL_DISABLE (&mut previous)))
 				(@doc "Protect the outstanding join while the worker still owns the frame.")
 				(then (call abort)))
 
-			(if (i32:not-eqz? (call pthread_join pending/id null))
+			(if (:not-eqz? (call pthread_join pending/id null))
 				(@doc "A failed join cannot authorize freeing worker storage.")
 				(then (call abort)))
 
-			(if (bool:not? (call (specialize done T) &pending/frames[0u32]))
+			(if (:not? (call (specialize done T) &pending/frames[0u32]))
 				(@doc "Reject an early thread exit that left the result incomplete.")
 				(then (call abort)))
 
-			(if (i32:not-eqz? (call pthread_setcancelstate previous (&mut scratch)))
+			(if (:not-eqz? (call pthread_setcancelstate previous (&mut scratch)))
 				(@doc "Restore cancellation after confirming the frame is complete.")
 				(then (call abort)))))
 
@@ -59,25 +59,25 @@
 		(body
 			(let storage ([]:try-alloc (specialize Task T) 1u32))
 
-			(if (optional:none? storage)
+			(if storage.none?
 				(@doc "Reserve stable storage before exchanging the caller's fields.")
 				(then (return (optional:none (specialize Pending T)))))
 
-			(let-mut frames (move (optional:unwrap storage)))
+			(let-mut frames (move storage.unwrap))
 			(let saved (struct:try-take T (&mut frame)))
 
-			(if (optional:none? saved)
+			(if saved.none?
 				(@doc "Keep the original frame intact if replacement storage is unavailable.")
 				(then (return (optional:none (specialize Pending T)))))
 
-			(let original (move (optional:unwrap saved)))
-			([]:set frames
+			(let original (move saved.unwrap))
+			(:set frames
 				0u32
 				(struct:new (specialize Task T) (frame (move original)) (completed false)))
 			(let-mut id (struct:alloc Joinable))
 
 			(if
-				(i32:not-eqz?
+				(:not-eqz?
 					(call pthread_create
 						(&mut id) null
 						(fn-ref
@@ -88,7 +88,7 @@
 						(&mut frames[0u32])))
 				(@doc "Refusal leaves the frame exclusively ours, so rollback needs no allocation.")
 				(then
-					(let task ([]:remove frames 0u32))
+					(let task (:remove frames 0u32))
 					(let restored (move task/frame))
 					(call (specialize restore T) (move restored) (&mut frame))
 					(return (optional:none (specialize Pending T)))))
@@ -105,7 +105,7 @@
 		(@doc "Synchronize through the retained owner and retire the destination it replaces.")
 		(body
 			(let-mut frames (move pending/frames))
-			(let task ([]:remove frames 0u32))
+			(let task (:remove frames 0u32))
 			(let result (move task/frame))
 			(call (specialize restore T) (move result) (&mut frame))
 			(return true)))
@@ -121,14 +121,14 @@
 		(@doc "Send a job to an independent thread and keep its destination until collection.")
 		(body
 			(let-mut jobs ([]:alloc T 0u32))
-			([]:push jobs (move job))
+			(:push jobs (move job))
 			(return (call (specialize launch T R Run) (move jobs)))))
 
 	(fn spawn_copy (generic (type T Send) (type R Send) (fn Run (fn-type (params T) (returns R)))) (params (job T)) (returns (specialize Submission T R))
 		(@doc "Copy an independent job, leaving the original usable by the caller.")
 		(body
 			(let-mut jobs ([]:alloc T 1u32))
-			([]:set jobs 0u32 job)
+			(:set jobs 0u32 job)
 			(return (call (specialize launch T R Run) (move jobs)))))
 
 	(fn launch (generic (type T Send) (type R Send) (fn Run (fn-type (params T) (returns R)))) (params (jobs []T)) (returns (specialize Submission T R))
@@ -151,7 +151,7 @@
 	(fn accepted (generic (type T Send) (type R Send)) (params (submission &(specialize Submission T R))) (returns bool)
 		(@doc "Only an accepted job owns a join right.")
 		(body
-			(return (bool:not? (optional:none? submission/pending)))))
+			(return submission/pending.none?.not?)))
 
 	(fn recover (generic (type T Send) (type R Send)) (params (submission (specialize Submission T R))) (returns T)
 		(@doc "Recover a refused job before dropping its empty destination.")
@@ -163,7 +163,7 @@
 		(body
 			(let-mut frame (move submission/frame))
 			(let pending (move submission/pending))
-			(let right (move (optional:unwrap pending)))
+			(let right (move pending.unwrap))
 			(let ok
 				(call
 					(specialize
@@ -177,21 +177,21 @@
 		(@doc "Consume an ordered batch without shifting its remaining owners.")
 		(body
 			(let-mut batch (move pending))
-			(let count ([]:len batch))
+			(let count batch.len)
 			(let-mut results ([]:alloc R count))
 
 			(for (let index) (range 0u32 count)
 				(@doc "Fill consumed front slots from the tail. The second half then pops in order.")
 				(body
-					(let last (u32:sub ([]:len batch) 1u32))
-					(let tail ([]:remove batch last))
+					(let last (u32:sub batch.len 1u32))
+					(let tail (:remove batch last))
 
 					(if (u32:lt? index last)
 						(@doc "Swap in a later receipt until the tail itself holds the next submission.")
 						(then
-							(let receipt ([]:replace batch index (move tail)))
-							([]:set results index (call (specialize finish T R Run) (move receipt))))
-						(else ([]:set results index (call (specialize finish T R Run) (move tail)))))))
+							(let receipt (:replace batch index (move tail)))
+							(:set results index (call (specialize finish T R Run) (move receipt))))
+						(else (:set results index (call (specialize finish T R Run) (move tail)))))))
 
 			(return (move results))))
 
@@ -228,7 +228,7 @@
 	(fn length (generic (type T Send) (type R Send)) (params (items &[](specialize Pending (specialize Invocation T R)))) (returns u32)
 		(@doc "Read the number of uncollected rights.")
 		(body
-			(return ([]:len items))))
+			(return items.len)))
 
 	(fn queued (generic (type T Send) (type R Send)) (params (pending &(specialize Queue T R))) (returns u32)
 		(@doc "Count admitted jobs that still need collection.")
@@ -243,13 +243,13 @@
 		(body
 			(let count (call (specialize queued T R) &pending))
 
-			(if (u32:eq? count 0xffffffffu32)
+			(if (:eq? count 0xffffffffu32)
 				(@doc "Keep the complete queue length representable.")
 				(then (return (call (specialize refuse T) (move job)))))
 
 			(let used (call (specialize length T R) &pending/items))
 
-			(if (bool:or? (u32:eqz? used) (u32:eq? (u32:and used (u32:dec used)) 0u32))
+			(if (:or? (u32:eqz? used) (:eq? (u32:and used (u32:dec used)) 0u32))
 				(@doc "Grow both stacks at the same power-of-two boundaries before admitting another job.")
 				(then
 					(let-mut target 1u32)
@@ -258,23 +258,23 @@
 						(@doc "Double nonempty batches up to the largest representable extent.")
 						(then
 							(set target
-								(if (u32:lt? used 0x80000000u32)
+								(if (:lt? used 0x80000000u32)
 									(@doc "Double capacity only when the product fits in the queue index.")
 									(then (u32:mul used 2u32))
 									(else 0xffffffffu32)))))
 
 					(if
-						(bool:or?
-							(bool:not? ([]:try-reserve pending/items target))
-							(bool:not? ([]:try-reserve pending/ready target)))
+						(:or?
+							(:try-reserve.not? pending/items target)
+							(:try-reserve.not? pending/ready target))
 						(@doc "Refuse before launching if collection would require additional storage.")
 						(then (return (call (specialize refuse T) (move job)))))))
 
-			(if (bool:not? ([]:try-reserve pending/frame/jobs 1u32))
+			(if (:try-reserve.not? pending/frame/jobs 1u32)
 				(@doc "Keep earlier receipts intact when the next slot cannot be reserved.")
 				(then (return (call (specialize refuse T) (move job)))))
 
-			([]:push pending/frame/jobs (move job))
+			(:push pending/frame/jobs (move job))
 			(let launched
 				(call
 					(specialize
@@ -283,17 +283,17 @@
 						(fn-ref (specialize deliver T R Run)))
 					(&mut pending/frame)))
 
-			(if (optional:none? launched)
+			(if launched.none?
 				(@doc "A refused launch restores the original job before returning.")
-				(then (return (call (specialize refuse T) ([]:remove pending/frame/jobs 0u32)))))
+				(then (return (call (specialize refuse T) (:remove pending/frame/jobs 0u32)))))
 
-			([]:push pending/items (move (optional:unwrap launched)))
+			(:push pending/items (move launched.unwrap))
 			(return (optional:none (specialize Refused T)))))
 
 	(fn take_first (generic (type T Send) (type R Send) (fn Run (fn-type (params T) (returns R)))) (params (pending (mut (specialize Queue T R)))) (returns R)
 		(@doc "Join the earliest admitted job into the reusable frame.")
 		(body
-			(if (u32:eq? (call (specialize length T R) &pending/ready) 0u32)
+			(if (:eq? (call (specialize length T R) &pending/ready) 0u32)
 				(@doc "Reverse each batch once in the reserved space so successive removals pop the oldest right.")
 				(then
 					(let-mut count (call (specialize length T R) &pending/items))
@@ -302,11 +302,11 @@
 						(@doc "Move every join obligation exactly once before collecting any of this batch.")
 						(body
 							(set count (u32:dec count))
-							(let item ([]:remove pending/items count))
-							([]:push pending/ready (move item))))))
+							(let item (:remove pending/items count))
+							(:push pending/ready (move item))))))
 
 			(let last (call (specialize length T R) &pending/ready))
-			(let right ([]:remove pending/ready (u32:sub last 1u32)))
+			(let right (:remove pending/ready (u32:sub last 1u32)))
 			(let ok
 				(call
 					(specialize
@@ -314,7 +314,7 @@
 						(specialize Invocation T R)
 						(fn-ref (specialize deliver T R Run)))
 					(move right) (&mut pending/frame)))
-			(return ([]:remove pending/frame/results 0u32))))
+			(return (:remove pending/frame/results 0u32))))
 
 	(group
 		(@pragma (cfg test))

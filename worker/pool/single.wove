@@ -33,11 +33,11 @@
 		(@doc "Retire the service after the callback and before dropping the right that wakes the waiting scope.")
 		(body
 			(let-mut slots (move batch))
-			(let claim ([]:remove slots 0u32))
+			(let claim (:remove slots 0u32))
 			(let plain (struct:new Plain))
 
 			(if
-				(bool:not?
+				(:not?
 					(struct:claim
 						(specialize Right T)
 						(fn-ref (specialize update T Run))
@@ -56,7 +56,7 @@
 			(let copy (struct:clone (specialize Right T) &right))
 			(let handle (struct:clone Handle &inbox))
 			(let claim (struct:new (specialize Claim T) (inbox (move handle)) (right (move copy))))
-			([]:set slots 0u32 (move claim))
+			(:set slots 0u32 (move claim))
 			(let job (struct:bind Job (fn-ref (specialize execute T Run)) (move slots)))
 			(return (move job))))
 
@@ -65,20 +65,18 @@
 		(body
 			(let permit (call reserve &pool true))
 
-			(if (optional:none? permit)
+			(if permit.none?
 				(@doc "Leave the record untouched when the pool refuses admission.")
 				(then (return 0u32)))
 
 			(let storage ([]:try-alloc (specialize Claim T) 1u32))
 
-			(if (optional:none? storage)
+			(if storage.none?
 				(@doc "Return the permit before cloning the right if its envelope cannot be allocated.")
 				(then (return 0u32)))
 
-			(let job
-				(call (specialize package T Run)
-					&pool/inbox &right (move (optional:unwrap storage))))
-			(call enqueue (move (optional:unwrap permit)) (move job) Retirement:BeforePublish)
+			(let job (call (specialize package T Run) &pool/inbox &right (move storage.unwrap)))
+			(call enqueue (move permit.unwrap) (move job) Retirement:BeforePublish)
 			(return 1u32)))
 
 	(fn try_run_on (generic (type T Send) (fn Run (fn-type (params (mut T)) (returns void)))) (params (pool &Pool) (frame (mut T))) (returns bool)
@@ -90,7 +88,7 @@
 					(fn-ref (specialize dispatch T Run))
 					&pool
 					(&mut frame)))
-			(return (u32:eq? count 1u32))))
+			(return (:eq? count 1u32))))
 
 	(group
 		(@pragma (cfg test))
