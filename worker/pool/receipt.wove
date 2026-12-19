@@ -294,4 +294,49 @@
 			(call (specialize join T) (&mut task))
 			(let item ([]:remove task/slot/items 0u32))
 			(let old (struct:replace T (move item) (&mut frame)))
-			(return true))))
+			(return true)))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert/core" (only assert))
+		(use wove-file "./team.wove" (only open_team reserve try_close))
+
+		(struct Payload
+			(@doc "Track ownership of a dynamic array across the submission boundary.")
+			(fields
+				(values []u32)))
+
+		(fn append_value (params (item (mut Payload))) (returns void)
+			(@doc "Make callback execution visible through an additional array element.")
+			(body
+				(:push item/values 42u32)))
+
+		(fn check_replacement (params (replacement &[]u32)) (returns void)
+			(@doc "End the read loan before the caller writes to the replacement array.")
+			(body
+				(call assert replacement.len.eqz? "replace the submitted array")))
+
+		(fn collect_after_shutdown (params) (returns void)
+			(@doc "Successful transfer leaves an independent empty array and preserves the result through shutdown.")
+			(@pragma (test))
+			(body
+				(let opened (call open_team 1u32 1u32 false))
+				(let-mut pool (move opened.unwrap))
+				(let held (call reserve &pool false))
+				(let-mut values ([]u32:alloc 1u32))
+				(:set values 0u32 17u32)
+				(let-mut item (Payload:new (values (move values))))
+				(let task
+					(call (specialize start_on Payload append_value) (move held.unwrap) (&mut item)))
+				(call assert task.some? "accept the owned frame")
+				(call check_replacement &item/values)
+				(:push item/values 99u32)
+				(call assert (call try_close (&mut pool)) "drain the worker before collection")
+				(call assert
+					(call (specialize collect Payload append_value) (move task.unwrap) (&mut item))
+					"collect after shutdown")
+				(let returned &item/values)
+				(call assert (:eq? returned.len 2u32) "return the extended original array")
+				(call assert (:eq? returned[0u32] 17u32) "isolate replacement writes")
+				(call assert (:eq? returned[1u32] 42u32) "return the callback write")))))

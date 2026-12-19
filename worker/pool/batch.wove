@@ -193,4 +193,44 @@
 						Plain
 						T
 						(fn-ref (specialize apply_element T Run)))
-					&pool &context (&mut items) window)))))
+					&pool &context (&mut items) window))))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert/core" (only assert))
+		(use wove-file "./team.wove" (only open_team))
+
+		(struct Visit
+			(@doc "Count visits independently for each mutable claim.")
+			(fields
+				(count u32)))
+
+		(fn visit (params (item (mut Visit))) (returns void)
+			(@doc "Make a repeated claim distinguishable from a single visit.")
+			(body
+				(set item/count item/count.inc)))
+
+		(fn disjoint_batch_visits (params) (returns void)
+			(@doc "A zero window leaves all records untouched and a partial final window visits each once.")
+			(@pragma (test))
+			(body
+				(let opened (call open_team 2u32 1u32 false))
+				(let pool (move opened.unwrap))
+				(let-mut items ([]Visit:alloc 5u32))
+
+				(for (let i) (range 0u32 items.len)
+					(@doc "Start every counter at the same known value.")
+					(body
+						(:set items i (Visit:new (count 0u32)))))
+
+				(let skipped (call (specialize for_each_on Visit visit) &pool (&mut items) 0u32))
+				(call assert skipped.eqz? "zero window skips the batch")
+				(let done (call (specialize for_each_on Visit visit) &pool (&mut items) 2u32))
+				(call assert (:eq? done items.len) "include the partial final window")
+
+				(for (let i) (range 0u32 items.len)
+					(@doc "Check each record so duplicate and missed visits cannot cancel out.")
+					(body
+						(let item items[i])
+						(call assert (:eq? item/count 1u32) "visit each item exactly once")))))))

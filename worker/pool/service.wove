@@ -464,4 +464,24 @@
 					(lock (move lock)) (data (move data)) (changed (move changed))
 					(space (move space))))
 			(:set gates 0u32 (move gate))
-			(return (optional:some (Handle:new (gates (move gates))))))))
+			(return (optional:some (Handle:new (gates (move gates)))))))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert/core" (only assert))
+
+		(fn closed_inbox_refuses_admission (params) (returns void)
+			(@doc "Both admission modes must return immediately after shutdown.")
+			(@pragma (test))
+			(body
+				(let opened (call open_inbox 1u32))
+				(let inbox (move opened.unwrap))
+				(let gates &inbox/gates)
+				(call assert (call close &gates[0u32] false) "close an idle inbox")
+				(call assert
+					(:eqz? (call admit &gates[0u32] false))
+					"reject immediate admission after close")
+				(call assert
+					(:eqz? (call admit &gates[0u32] true))
+					"reject waiting admission after close")))))

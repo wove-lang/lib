@@ -150,4 +150,45 @@
 
 			(let-mut task ([]:remove pending/tasks (u32:sub count 1u32)))
 			(call (specialize join T) (&mut task))
-			(return (optional:some (move task))))))
+			(return (optional:some (move task)))))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert/core" (only assert))
+		(use wove-file "./team.wove" (only open_team reserve try_close))
+
+		(struct Payload
+			(@doc "Track ownership of a dynamic array across the submission boundary.")
+			(fields
+				(values []u32)))
+
+		(fn append_value (params (item (mut Payload))) (returns void)
+			(@doc "Make callback execution visible through an additional array element.")
+			(body
+				(:push item/values 42u32)))
+
+		(fn foreign_permit_preserves_frame (params) (returns void)
+			(@doc "Refuse a different pool's permit before transferring the input or adding a task.")
+			(@pragma (test))
+			(body
+				(let first (call open_team 1u32 1u32 false))
+				(let second (call open_team 1u32 1u32 false))
+				(let pool (move first.unwrap))
+				(let-mut other (move second.unwrap))
+				(let created (call (specialize task_group Payload) &pool))
+				(let-mut pending (move created.unwrap))
+				(let held (call reserve &other false))
+				(let-mut values ([]u32:alloc 1u32))
+				(:set values 0u32 17u32)
+				(let-mut item (Payload:new (values (move values))))
+				(let accepted
+					(call (specialize submit_frame Payload append_value)
+						(&mut pending) (move held.unwrap) (&mut item)))
+				(call assert accepted.not? "reject a permit from another pool")
+				(let returned &item/values)
+				(call assert (:eq? returned.len 1u32) "keep the original array")
+				(call assert (:eq? returned[0u32] 17u32) "keep the original value")
+				(call assert
+					(:eqz? (call (specialize task_count Payload) &pending)) "refusal adds no task")
+				(call assert (call try_close (&mut other)) "release the foreign permit")))))

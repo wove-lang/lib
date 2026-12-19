@@ -43,6 +43,14 @@ test: build/wovec
 	build/wovec test worker/thread/thread.wove --cflag=-pthread
 	build/wovec test worker/queue/queue.wove --cflag=-pthread
 	build/wovec test worker/transfer/transfer.wove --cflag=-pthread
+	build/wovec test worker/pool/service.wove --cflag=-pthread
+	build/wovec test worker/pool/team.wove --cflag=-pthread
+	build/wovec test worker/pool/single.wove --cflag=-pthread
+	build/wovec test worker/pool/receipt.wove --cflag=-pthread
+	build/wovec test worker/pool/completion.wove --cflag=-pthread
+	build/wovec test worker/pool/scalar.wove --cflag=-pthread
+	build/wovec test worker/pool/batch.wove --cflag=-pthread
+	build/wovec test worker/pool/maps.wove --cflag=-pthread
 	build/wovec test worker/pool/pool.wove --cflag=-pthread
 
 nightly build/wovec:

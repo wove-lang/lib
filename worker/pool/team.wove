@@ -370,4 +370,27 @@
 
 			(:set controls 0u32 (Control:new (lock (move lock)) (data (move team))))
 			(let directory (Directory:new (controls (move controls))))
-			(return (optional:some (Pool:new (directory (move directory)) (inbox (move inbox))))))))
+			(return (optional:some (Pool:new (directory (move directory)) (inbox (move inbox)))))))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert/core" (only assert))
+
+		(fn hold_only_slot (params (pool &Pool)) (returns void)
+			(@doc "Leave the sole reservation unused so its drop hook returns capacity.")
+			(body
+				(let held (call reserve &pool false))
+				(call assert held.some? "reserve the only waiting slot")
+				(let blocked (call reserve &pool true))
+				(call assert blocked.none? "waiting cannot progress when every slot is reserved")))
+
+		(fn unused_permit_restores_capacity (params) (returns void)
+			(@doc "Dropping an unused permit must let the next caller reserve immediately.")
+			(@pragma (test))
+			(body
+				(let opened (call open_team 1u32 1u32 true))
+				(let pool (move opened.unwrap))
+				(call hold_only_slot &pool)
+				(let again (call reserve &pool false))
+				(call assert again.some? "reuse the released slot")))))

@@ -137,4 +137,34 @@
 		(body
 			(let items &frame/items)
 			(let item items[0u32])
-			(return item/key))))
+			(return item/key)))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert/core" (only assert))
+		(use wove-file "./team.wove" (only open_team reserve))
+
+		(fn surviving_permit (params) (returns Permit)
+			(@doc "Drop the owner while its last permit is still in flight.")
+			(body
+				(let opened (call open_team 1u32 1u32 false))
+				(let pool (move opened.unwrap))
+				(let held (call reserve &pool false))
+				(return (move held.unwrap))))
+
+		(fn successor (params (input i32)) (returns i32)
+			(@doc "Make the result distinguishable from the submitted input.")
+			(body
+				(return input.inc)))
+
+		(fn submit_after_owner_drop (params) (returns void)
+			(@doc "The last permit can still deliver its result after the pool owner leaves scope.")
+			(@pragma (test))
+			(body
+				(let held (call surviving_permit))
+				(let started (call (specialize try_spawn_on successor) (move held) 41i32))
+				(call assert started.some? "honor the outstanding permit")
+				(call assert
+					(:eq? (call join (move started.unwrap)) 42i32)
+					"complete the late submission")))))

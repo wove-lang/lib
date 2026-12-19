@@ -193,4 +193,29 @@
 							(set end (u32:sub end 1u32))
 							([]:set results end (call (specialize pop_item R) (&mut values)))))))
 
-			(return (optional:some (move results))))))
+			(return (optional:some (move results)))))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert/core" (only assert))
+		(use wove-file "./team.wove" (only open_team))
+
+		(fn negate_input (params (input i32)) (returns i32)
+			(@doc "Keep the callback valid even when no input is visited.")
+			(body
+				(return (:sub 0i32 input))))
+
+		(fn empty_map_requires_width (params) (returns void)
+			(@doc "Distinguish a refused zero window from a successful empty mapping.")
+			(@pragma (test))
+			(body
+				(let opened (call open_team 1u32 1u32 false))
+				(let pool (move opened.unwrap))
+				(let inputs ([]i32:alloc 0u32))
+				(let invalid (call (specialize try_map_on negate_input) &pool &inputs 0u32))
+				(call assert invalid.none? "zero width is invalid even for empty input")
+				(let mapped (call (specialize try_map_on negate_input) &pool &inputs 1u32))
+				(call assert mapped.some? "accept empty input with positive width")
+				(let output (move mapped.unwrap))
+				(call assert output.len.eqz? "empty input produces no results")))))

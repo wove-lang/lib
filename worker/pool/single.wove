@@ -90,4 +90,36 @@
 					(fn-ref (specialize dispatch T Run))
 					&pool
 					(&mut frame)))
-			(return (u32:eq? count 1u32)))))
+			(return (u32:eq? count 1u32))))
+
+	(group
+		(@pragma (cfg test))
+
+		(use wove-file "../../test/assert/core" (only assert))
+		(use wove-file "./team.wove" (only open_team))
+
+		(struct Payload
+			(@doc "Track ownership of a dynamic array across the submission boundary.")
+			(fields
+				(values []u32)))
+
+		(fn append_value (params (item (mut Payload))) (returns void)
+			(@doc "Make callback execution visible through an additional array element.")
+			(body
+				(:push item/values 42u32)))
+
+		(fn scoped_array_growth (params) (returns void)
+			(@doc "A scoped update must return any storage allocated by the service to its caller.")
+			(@pragma (test))
+			(body
+				(let opened (call open_team 1u32 1u32 true))
+				(let pool (move opened.unwrap))
+				(let values ([]u32:alloc 0u32))
+				(let-mut item (Payload:new (values (move values))))
+				(call assert
+					(call (specialize try_run_on Payload append_value) &pool (&mut item))
+					"lend the array owner")
+				(:push item/values 43u32)
+				(let returned &item/values)
+				(call assert (:eq? returned.len 2u32) "extend returned storage")
+				(call assert (:eq? returned[0u32] 42u32) "preserve growth inside the loan")))))
